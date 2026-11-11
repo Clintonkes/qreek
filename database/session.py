@@ -16,6 +16,17 @@ if DATABASE_URL.startswith("postgres://"):
 elif DATABASE_URL.startswith("postgresql://"):
     DATABASE_URL = DATABASE_URL.replace("postgresql://", "postgresql+asyncpg://", 1)
 
+# Neon (and other hosts) put libpq-style params like ?sslmode=require&channel_binding=require
+# in the URL. asyncpg doesn't accept those as keywords, so strip them and pass ssl explicitly.
+from sqlalchemy.engine import make_url
+
+_url = make_url(DATABASE_URL)
+_sslmode = _url.query.get("sslmode")
+_url = _url.difference_update_query(["sslmode", "channel_binding"])
+DATABASE_URL = _url.render_as_string(hide_password=False)
+_SSL_ARGS = {"ssl": "require"} if _sslmode and _sslmode != "disable" else {}
+print(f"DB target: user={_url.username} host={_url.host} db={_url.database} ssl={bool(_SSL_ARGS)}", flush=True)
+
 
 engine = create_async_engine(
     DATABASE_URL,
@@ -28,6 +39,7 @@ engine = create_async_engine(
         "statement_cache_size": 0,
         "prepared_statement_cache_size": 0,
         "prepared_statement_name_func": lambda: f"__stmt_{uuid.uuid4().hex}__",
+        **_SSL_ARGS,
     },
 )
 
