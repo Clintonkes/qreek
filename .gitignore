@@ -43,4 +43,5 @@ Thumbs.db
 *.log
 
 # Docs
-docs/
+docs/*
+!docs/qreek-content-calendar.html

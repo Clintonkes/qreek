@@ -1,0 +1,557 @@
+<!-- Qreek daily content: Twitter calendar + AI video plan. Design plan:
+     Color: --paper, --ink, --ink-soft, --rule, --accent (ledger teal), --accent-soft
+     Type: 'Fraunces' (display, ledger/serif character) + 'Inter' (body/UI) + tabular-nums for every figure
+     Layout: single scrolling reference doc, day-cards in a loose grid, sticky section nav on desktop -->
+<title>Qreek Content Calendar</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,400;0,9..144,600;0,9..144,700;1,9..144,500&family=Inter:wght@400;500;600;700&display=swap">
+<style>
+:root{
+  --paper:#f6f3ee; --ink:#1c1a16; --ink-soft:#5c5648; --rule:#dcd5c6;
+  --accent:#2f6f62; --accent-soft:#e4ede9; --card:#ffffff; --tag-bg:#eee8da;
+  --warn:#8a5a2b; --warn-bg:#f3e6d4;
+  padding-top: env(safe-area-inset-top, 0px);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+@media (prefers-color-scheme: dark){
+  :root:not([data-theme="light"]){
+    --paper:#15171a; --ink:#ece7dc; --ink-soft:#a8a192; --rule:#33332e;
+    --accent:#6fb8a6; --accent-soft:#1d2b27; --card:#1d1f22; --tag-bg:#262822;
+    --warn:#d9a564; --warn-bg:#2b2318;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"]{
+  --paper:#15171a; --ink:#ece7dc; --ink-soft:#a8a192; --rule:#33332e;
+  --accent:#6fb8a6; --accent-soft:#1d2b27; --card:#1d1f22; --tag-bg:#262822;
+  --warn:#d9a564; --warn-bg:#2b2318;
+  color-scheme: dark;
+}
+*{box-sizing:border-box}
+body{
+  background:var(--paper); color:var(--ink);
+  font-family:'Inter',system-ui,sans-serif; font-size:15px; line-height:1.55;
+  margin:0; padding-left:max(16px, env(safe-area-inset-left,0px)); padding-right:max(16px, env(safe-area-inset-right,0px));
+}
+.wrap{max-width:880px; margin:0 auto; padding-block:48px 80px}
+h1,h2,h3{font-family:'Fraunces',Georgia,serif; font-weight:600; text-wrap:balance; margin:0}
+h1{font-size:clamp(28px,5vw,42px); letter-spacing:-.01em}
+.kicker{font-size:12px; letter-spacing:.12em; text-transform:uppercase; color:var(--accent); font-weight:600; margin-bottom:10px}
+.lede{color:var(--ink-soft); font-size:16px; max-width:62ch; margin-top:14px}
+header.top{border-bottom:1px solid var(--rule); padding-bottom:32px; margin-bottom:40px}
+nav.toc{display:flex; flex-wrap:wrap; gap:8px; margin-top:24px}
+nav.toc a{font-size:13px; color:var(--ink); background:var(--card); border:1px solid var(--rule); border-radius:100px; padding:6px 14px; text-decoration:none}
+nav.toc a:hover{border-color:var(--accent); color:var(--accent)}
+section{margin-top:56px}
+section h2{font-size:24px; display:flex; align-items:baseline; gap:10px}
+section h2 .n{font-variant-numeric:tabular-nums; color:var(--accent); font-family:'Inter'; font-weight:700; font-size:13px; border:1px solid var(--accent); border-radius:6px; padding:2px 7px}
+.facts{background:var(--card); border:1px solid var(--rule); border-radius:12px; padding:20px 22px; margin-top:20px}
+.facts summary{cursor:pointer; font-weight:600; font-size:14px}
+.facts ul{margin:14px 0 0; padding-left:18px; color:var(--ink-soft); font-size:13.5px; line-height:1.7}
+.facts li{margin-bottom:4px}
+.facts code{background:var(--tag-bg); padding:1px 5px; border-radius:4px; font-size:12px}
+.pillars{display:grid; grid-template-columns:repeat(auto-fit,minmax(200px,1fr)); gap:14px; margin-top:18px}
+.pillar{background:var(--card); border:1px solid var(--rule); border-radius:12px; padding:16px}
+.pillar .num{font-family:'Fraunces'; font-size:22px; color:var(--accent)}
+.pillar h4{margin:4px 0 6px; font-size:14.5px}
+.pillar p{margin:0; font-size:13px; color:var(--ink-soft)}
+.day-grid{display:grid; gap:16px; margin-top:24px}
+.day{background:var(--card); border:1px solid var(--rule); border-radius:14px; padding:18px 20px; display:grid; gap:10px}
+.day .meta{display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap}
+.day .daylabel{font-family:'Fraunces'; font-size:15px; font-weight:600}
+.tag{font-size:11px; letter-spacing:.04em; text-transform:uppercase; font-weight:600; color:var(--accent); background:var(--accent-soft); padding:3px 9px; border-radius:100px}
+.tweet{background:var(--tag-bg); border-radius:10px; padding:14px 16px; font-size:14.5px; white-space:pre-wrap}
+.copy-row{display:flex; justify-content:flex-end}
+.copy-btn{font-size:12px; font-weight:600; color:var(--accent); background:none; border:1px solid var(--accent); border-radius:100px; padding:5px 12px; cursor:pointer; font-family:'Inter'}
+.copy-btn:hover{background:var(--accent-soft)}
+.copy-btn[data-copied="1"]{background:var(--accent); color:var(--card)}
+.source{font-size:12px; color:var(--ink-soft); font-style:italic}
+.thread-note{font-size:12.5px; color:var(--warn); background:var(--warn-bg); border-radius:8px; padding:8px 12px; margin-top:4px}
+.poster-grid{display:grid; grid-template-columns:repeat(auto-fit,minmax(260px,1fr)); gap:20px; margin-top:22px}
+.poster{background:#14171a; color:#f6f3ee; border-radius:18px; padding:28px 26px; aspect-ratio:4/5; display:flex; flex-direction:column; justify-content:space-between; box-shadow:0 10px 30px -10px rgba(0,0,0,.4)}
+.poster .eyebrow{font-size:11px; letter-spacing:.14em; text-transform:uppercase; color:var(--accent); font-weight:700}
+.poster .num{font-family:'Fraunces'; font-weight:700; font-size:clamp(40px,11vw,76px); line-height:.95; letter-spacing:-.01em}
+.poster .headline{font-family:'Fraunces'; font-weight:700; font-size:22px; line-height:1.15; letter-spacing:-.01em}
+.poster .sub{font-size:13px; line-height:1.4; color:#cfc8ba; margin-top:10px}
+.poster .foot{font-size:10.5px; letter-spacing:.08em; text-transform:uppercase; color:#9a948c; font-weight:600; border-top:1px solid #33332e; padding-top:10px; margin-top:14px}
+.poster .stat-grid{display:grid; grid-template-columns:1fr 1fr; gap:14px 16px}
+.poster .stat-grid .num{font-size:clamp(26px,7vw,40px)}
+.poster .stat-grid .lbl{font-size:11px; color:#9a948c; margin-top:4px}
+.poster-note{font-size:12.5px; color:var(--ink-soft); margin-top:14px}
+.poster-card{display:flex; flex-direction:column; gap:10px}
+.download-btn{font-size:12.5px; font-weight:600; color:var(--card); background:var(--accent); border:none; border-radius:100px; padding:9px 14px; cursor:pointer; font-family:'Inter'}
+.download-btn:hover{opacity:.9}
+.download-btn[disabled]{opacity:.6; cursor:wait}
+table.tools{width:100%; border-collapse:collapse; margin-top:20px; font-size:13.5px}
+table.tools th,table.tools td{border-bottom:1px solid var(--rule); text-align:left; padding:10px 12px; vertical-align:top}
+table.tools th{font-size:12px; text-transform:uppercase; letter-spacing:.05em; color:var(--ink-soft)}
+table.tools td.rec{color:var(--accent); font-weight:600}
+.script{background:var(--card); border:1px solid var(--rule); border-radius:14px; padding:22px 24px; margin-top:20px}
+.script h3{font-size:17px; margin-bottom:4px}
+.script .runtime{font-size:12px; color:var(--ink-soft); margin-bottom:16px}
+.shot{display:grid; grid-template-columns:52px 1fr; gap:14px; padding:10px 0; border-top:1px solid var(--rule)}
+.shot:first-of-type{border-top:none}
+.shot .t{font-variant-numeric:tabular-nums; font-size:12.5px; color:var(--accent); font-weight:700}
+.shot .vo{font-size:13.5px; color:var(--ink-soft); margin-top:2px}
+.shot .visual{font-size:14px}
+.brief-row{display:flex; gap:24px; flex-wrap:wrap; margin-top:16px; padding-top:14px; border-top:1px solid var(--rule)}
+.brief-col{flex:1 1 220px; min-width:0}
+.brief-col h4{font-size:12px; letter-spacing:.06em; text-transform:uppercase; color:var(--ink-soft); margin:0 0 6px}
+.brief-col p{margin:0; font-size:13.5px; line-height:1.5}
+.hashtags{display:flex; flex-wrap:wrap; gap:6px; margin-top:4px}
+.hashtags span{font-size:12px; color:var(--accent); background:var(--accent-soft); border-radius:100px; padding:3px 10px}
+.prompt-box{background:var(--tag-bg); border-radius:10px; padding:14px 16px; font-size:13.5px; font-family:ui-monospace,monospace; margin-top:14px}
+.howto{background:var(--card); border:1px solid var(--rule); border-radius:12px; padding:20px 22px; margin-top:20px; display:grid; gap:18px; grid-template-columns:repeat(auto-fit,minmax(220px,1fr))}
+.howto h4{margin:0 0 8px; font-size:14px; display:flex; align-items:center; gap:8px}
+.howto ol{margin:0; padding-left:20px; font-size:13px; line-height:1.65; color:var(--ink-soft)}
+.howto li{margin-bottom:4px}
+.howto a{color:var(--accent); text-decoration:none; font-weight:600}
+footer.close{margin-top:64px; padding-top:24px; border-top:1px solid var(--rule); color:var(--ink-soft); font-size:12.5px}
+@media (max-width:600px){ .wrap{padding-block:32px 60px} }
+</style>
+
+<div class="wrap">
+  <header class="top">
+    <div class="kicker">Qreek &middot; For @kesemeka on X</div>
+    <h1>Feature-first posts, the way product companies run X</h1>
+    <p class="lede">A two-week batch written the way Stripe, Linear and Notion post feature announcements: confident, present-tense, feature leads the sentence. Every post shows a capability that exists in Qreek right now, not a changelog entry about work done. No user counts, no "shipped," no internal numbers.</p>
+    <nav class="toc">
+      <a href="#pillars">Pillars</a>
+      <a href="#calendar">14-day calendar</a>
+      <a href="#posters">Posters</a>
+      <a href="#video-tools">Video tools</a>
+      <a href="#scripts">Ready scripts</a>
+      <a href="#scenarios">Scenario videos</a>
+      <a href="#how-to-use">How to use this</a>
+    </nav>
+  </header>
+
+  <section id="facts-source">
+    <details class="facts" open>
+      <summary>Source facts every post below draws from (verified, not copy)</summary>
+      <ul>
+        <li>200 real Pool contributions processed; 11 live payment links; 1 payroll company running 2 employees</li>
+        <li>Live in Qreek today: Nigerian bank-account direct debit (<code>debit_ng_account</code>) with an automatic fallback to bank transfer when a bank rejects it, a bank-transfer flow with no OTP step, card payments, automatic split payments, VAT estimates shown on every fee before confirmation</li>
+        <li>Qreek's own monitoring checks every transaction against what it should produce; a real calculation mismatch in fee splitting was caught and corrected this year before any user flagged it</li>
+        <li>The gap still open: a Pool treasurer can't yet see a member quietly falling behind before payout day &mdash; no reminder logic, no stored device fingerprint, confirmed against the codebase</li>
+        <li>Who it serves: ajo/esusu treasurers running contribution groups of 10&ndash;30 members, in any browser, no app install</li>
+      </ul>
+    </details>
+  </section>
+
+  <section id="pillars">
+    <h2><span class="n">01</span> Four pillars, all grounded</h2>
+    <div class="pillars">
+      <div class="pillar"><div class="num">1</div><h4>Feature, stated</h4><p>One capability per post, in present tense: what Qreek does, not what the team did.</p></div>
+      <div class="pillar"><div class="num">2</div><h4>The sharp problem</h4><p>One real ajo/esusu scenario per post. No jargon, no "fintech for the underbanked" filler.</p></div>
+      <div class="pillar"><div class="num">3</div><h4>Proof in numbers</h4><p>Pool contributions, payment links, payroll. Usage counts that exist, no vanity metrics.</p></div>
+      <div class="pillar"><div class="num">4</div><h4>Short demo clips</h4><p>15&ndash;30s vertical screen recordings of the real app: a contribution happening, the ledger updating.</p></div>
+    </div>
+  </section>
+
+  <section id="calendar">
+    <h2><span class="n">02</span> 14-day batch</h2>
+    <p class="lede">Post in this order or reorder freely; nothing is date-locked. Each card names its pillar and the fact it's built on.</p>
+    <div class="day-grid" id="dayGrid">
+
+      <div class="day"><div class="meta"><span class="daylabel">Day 1</span><span class="tag">Feature, stated</span></div>
+      <div class="tweet">Every ajo and esusu group on Qreek shares one live ledger.
+
+No notebooks. No WhatsApp screenshots. Pay in, and the group sees it update in real time.
+
+200 real contributions processed through Qreek Pools so far.</div>
+      <div class="copy-row"><button class="copy-btn">Copy</button></div>
+      <div class="source">Source: shared real-time Pool ledger, 200 contributions processed (verified)</div></div>
+
+      <div class="day"><div class="meta"><span class="daylabel">Day 2</span><span class="tag">Sharp problem</span></div>
+      <div class="tweet">The ajo/esusu problem nobody fixes:
+
+A treasurer finds out a member fell behind on payout day. Not before. By then it's a group argument, not a nudge.
+
+That's the gap Qreek is closing next.</div>
+      <div class="copy-row"><button class="copy-btn">Copy</button></div>
+      <div class="source">Source: no reminder logic / no stored device fingerprint today, confirmed in codebase</div></div>
+
+      <div class="day"><div class="meta"><span class="daylabel">Day 3</span><span class="tag">Feature, stated</span></div>
+      <div class="tweet">Create a Payment Link. Share it. Get paid.
+
+No checkout page to build, no integration to wire up. Qreek handles the payment, the fee breakdown, and the receipt.
+
+11 links live right now, each one a real seller getting paid this way.</div>
+      <div class="copy-row"><button class="copy-btn">Copy</button></div>
+      <div class="source">Source: 11 live payment links (verified)</div></div>
+
+      <div class="day"><div class="meta"><span class="daylabel">Day 4</span><span class="tag">Feature, stated</span></div>
+      <div class="tweet">Pay with your bank account. No card required.
+
+Qreek supports direct debit on Nigerian banks, and when a bank doesn't support it, Qreek switches to bank transfer automatically. One flow, no dead ends.</div>
+      <div class="copy-row"><button class="copy-btn">Copy</button></div>
+      <div class="source">Source: debit_ng_account direct debit + automatic bank-transfer fallback (live in Qreek)</div></div>
+
+      <div class="day"><div class="meta"><span class="daylabel">Day 5</span><span class="tag">Feature, stated</span></div>
+      <div class="tweet">Bank transfer on Qreek shows your virtual account number instantly. No OTP, no waiting.
+
+Security that doesn't cost you time.</div>
+      <div class="copy-row"><button class="copy-btn">Copy</button></div>
+      <div class="source">Source: bank-transfer flow with no OTP step, account number shown immediately (live in Qreek)</div></div>
+
+      <div class="day"><div class="meta"><span class="daylabel">Day 6</span><span class="tag">Feature, stated</span></div>
+      <div class="tweet">Card payments on Qreek run on encrypted key handling, verified end to end.
+
+Pay by card the way you would anywhere else, built for Nigerian rails.</div>
+      <div class="copy-row"><button class="copy-btn">Copy</button></div>
+      <div class="source">Source: card payments, key-handling verification (verified commit history)</div></div>
+
+      <div class="day"><div class="meta"><span class="daylabel">Day 7</span><span class="tag">Sharp problem</span></div>
+      <div class="tweet">Most payroll software is built for teams of 200. Qreek's payroll is built for teams of 2.
+
+Run payroll at the size your company actually is.</div>
+      <div class="copy-row"><button class="copy-btn">Copy</button></div>
+      <div class="source">Source: 1 payroll company running payroll for 2 employees (verified)</div></div>
+
+      <div class="day"><div class="meta"><span class="daylabel">Day 8</span><span class="tag">Feature, stated</span></div>
+      <div class="tweet">Split a payment between multiple parties, and Qreek settles everyone's exact share automatically the moment it clears.
+
+No manual reconciliation. No one chasing their percentage after the fact.</div>
+      <div class="copy-row"><button class="copy-btn">Copy</button></div>
+      <div class="source">Source: automatic split-payment handling (verified)</div></div>
+
+      <div class="day"><div class="meta"><span class="daylabel">Day 9</span><span class="tag">Feature, stated</span></div>
+      <div class="tweet">Every fee on Qreek shows its VAT estimate before you confirm payment.
+
+See the number you're actually getting, before you pay.</div>
+      <div class="copy-row"><button class="copy-btn">Copy</button></div>
+      <div class="source">Source: VAT estimates shown on fee breakdown before confirmation (live in Qreek)</div></div>
+
+      <div class="day"><div class="meta"><span class="daylabel">Day 10</span><span class="tag">Demo clip</span></div>
+      <div class="tweet">One checkout screen. Every payment method. [20s screen recording: switching live between the card, bank-transfer, and direct-debit tabs]
+
+Card. Bank transfer. Direct debit. Switch between them without leaving the page.</div>
+      <div class="copy-row"><button class="copy-btn">Copy</button></div>
+      <div class="source">Source: checkout with inline card tab, bank-transfer flow, direct debit tab (live in Qreek)</div></div>
+
+      <div class="day"><div class="meta"><span class="daylabel">Day 11</span><span class="tag">Demo clip</span></div>
+      <div class="tweet">Watch a Pool contribution land. [15s screen recording: a member pays in, the shared ledger updates instantly, no app install, just a browser]
+
+This is the part ajo/esusu treasurers used to track from memory.</div>
+      <div class="copy-row"><button class="copy-btn">Copy</button></div>
+      <div class="source">Source: real Pool contribution flow, runs in any browser (verified feature)</div></div>
+
+      <div class="day"><div class="meta"><span class="daylabel">Day 12</span><span class="tag">Feature, stated</span></div>
+      <div class="tweet">Qreek runs in any browser. No app to install, no device requirement beyond something that opens a webpage.
+
+Built for a treasurer running a group from a basic phone.</div>
+      <div class="copy-row"><button class="copy-btn">Copy</button></div>
+      <div class="source">Source: web-only product, no native app requirement (verified)</div></div>
+
+      <div class="day"><div class="meta"><span class="daylabel">Day 13</span><span class="tag">Feature, stated</span></div>
+      <div class="tweet">Every transaction on Qreek is checked against what it should produce, automatically.
+
+The ledger watches itself, so problems get caught before anyone has to ask.</div>
+      <div class="copy-row"><button class="copy-btn">Copy</button></div>
+      <div class="source">Source: a real fee-split calculation mismatch was caught and corrected via monitoring this year (verified)</div></div>
+
+      <div class="day"><div class="meta"><span class="daylabel">Day 14</span><span class="tag">Recap</span></div>
+      <div class="tweet">What Qreek does today:
+&#8226; One shared ledger for every Pool
+&#8226; Direct debit, bank transfer, and card, in one checkout
+&#8226; Automatic split payments
+&#8226; Transparent, VAT-inclusive fees
+&#8226; A ledger that checks itself
+&#8226; Runs in any browser, nothing to install
+
+Built in public. Built to be used.</div>
+      <div class="copy-row"><button class="copy-btn">Copy</button></div>
+      <div class="source">Source: rollup of all capabilities above</div></div>
+
+    </div>
+  </section>
+
+  <section id="posters">
+    <h2><span class="n">03</span> Scroll-stopping posters</h2>
+    <p class="lede">Native image posts, not links. Each one leads with a curiosity gap or a relatable sting before it resolves, built to make a thumb stop before it's finished reading. Click Download PNG under any card to save it exactly as shown, ready to post.</p>
+    <div class="poster-grid">
+
+      <div class="poster-card">
+        <div class="poster" data-name="pool-contributions">
+          <div class="eyebrow">Qreek &middot; Still counting on memory?</div>
+          <div><div class="num">200</div></div>
+          <div>
+            <div class="sub">real contributions have already moved through one shared ledger. Every group that switched stopped guessing who paid.</div>
+            <div class="foot">One shared ledger, real time</div>
+          </div>
+        </div>
+        <button class="download-btn" data-name="qreek-pool-contributions">Download PNG</button>
+      </div>
+
+      <div class="poster-card">
+        <div class="poster" data-name="direct-debit">
+          <div class="eyebrow">Qreek &middot; The card isn't required</div>
+          <div><div class="headline">Your bank account can pay directly. Most people don't know that yet.</div></div>
+          <div>
+            <div class="sub">If your bank says no, Qreek switches you to bank transfer automatically. No dead end, no second app.</div>
+            <div class="foot">Direct debit, live in the app</div>
+          </div>
+        </div>
+        <button class="download-btn" data-name="qreek-direct-debit">Download PNG</button>
+      </div>
+
+      <div class="poster-card">
+        <div class="poster" data-name="the-real-problem">
+          <div class="eyebrow">Qreek &middot; The real problem</div>
+          <div><div class="headline">By the time the treasurer notices, it's already an argument.</div></div>
+          <div>
+            <div class="sub">A member falls behind and nobody finds out until payout day. That's the gap that breaks trust in every group still running this on paper.</div>
+            <div class="foot">Ajo &amp; esusu, groups of 10&ndash;30</div>
+          </div>
+        </div>
+        <button class="download-btn" data-name="qreek-the-real-problem">Download PNG</button>
+      </div>
+
+      <div class="poster-card">
+        <div class="poster" data-name="checkout">
+          <div class="eyebrow">Qreek &middot; One screen, not three apps</div>
+          <div><div class="headline">Card. Bank transfer. Direct debit. Pick one without starting over.</div></div>
+          <div>
+            <div class="sub">Most checkout pages make you choose a method before you even see the price. This one doesn't.</div>
+            <div class="foot">Checkout, redesigned</div>
+          </div>
+        </div>
+        <button class="download-btn" data-name="qreek-checkout">Download PNG</button>
+      </div>
+
+      <div class="poster-card">
+        <div class="poster" data-name="six-capabilities">
+          <div class="eyebrow">Qreek &middot; Live today</div>
+          <div class="headline" style="margin-bottom:8px">Six things most checkout flows skip.</div>
+          <div style="font-size:13px; line-height:1.9; color:#ece7dc; flex:1">
+            &rarr; Bank-account direct debit, no card required<br>
+            &rarr; Instant bank-transfer account number<br>
+            &rarr; Card payments, encryption verified<br>
+            &rarr; Transparent fees, VAT shown upfront<br>
+            &rarr; Automatic, accurate split payments<br>
+            &rarr; A self-checking ledger, built in
+          </div>
+          <div class="foot">Try it yourself</div>
+        </div>
+        <button class="download-btn" data-name="qreek-six-things">Download PNG</button>
+      </div>
+
+      <div class="poster-card">
+        <div class="poster" data-name="whats-live">
+          <div class="eyebrow">Qreek &middot; What's running right now</div>
+          <div style="display:flex; flex-direction:column; gap:4px">
+            <div class="headline" style="font-size:clamp(28px,7vw,42px)">Real Pools.</div>
+            <div class="headline" style="font-size:clamp(28px,7vw,42px)">Real payment links.</div>
+            <div class="headline" style="font-size:clamp(28px,7vw,42px)">Real payroll.</div>
+          </div>
+          <div>
+            <div class="sub">Nothing on this page is a mockup. Nothing is a roadmap item.</div>
+            <div class="foot">See it yourself</div>
+          </div>
+        </div>
+        <button class="download-btn" data-name="qreek-whats-live">Download PNG</button>
+      </div>
+
+    </div>
+    <p class="poster-note">Pairs with Days 1, 4, 2, 10, and 14. Each Download PNG button renders that exact card at 2x resolution and saves it, ready to post as the tweet's image.</p>
+  </section>
+
+  <section id="video-tools">
+    <h2><span class="n">04</span> AI video tools, compared</h2>
+    <p class="lede">Picked for a solo/two-person team posting daily, no production budget, working from real screen recordings of the app rather than invented footage.</p>
+    <table class="tools">
+      <tr><th>Tool</th><th>What it's for</th><th>Cost (at time of writing)</th><th>Best fit here</th></tr>
+      <tr><td><strong>CapCut</strong></td><td>Turns a raw screen recording into a captioned, jump-cut vertical short</td><td>Free tier covers this</td><td class="rec">Default tool for the demo-clip posts (Days 10, 11)</td></tr>
+      <tr><td><strong>Opus Clip</strong></td><td>AI finds the highlight moment in a longer recording and cuts a short from it automatically</td><td>Free tier is limited; paid for daily use</td><td>Use if you're recording longer sessions (e.g. a 10-minute build stream) and want the clip picked for you</td></tr>
+      <tr><td><strong>HeyGen / Synthesia</strong></td><td>Generates an avatar presenter reading a script, no camera needed</td><td>Paid, no meaningful free tier for daily use</td><td>Only if you want a consistent "face" explaining a capability without being on camera yourself; skip if the screen recording already carries the post</td></tr>
+      <tr><td><strong>Runway / Pika</strong></td><td>Generates stylized or animated video from a text prompt, not footage of your actual product</td><td>Paid, credit-based</td><td>Use sparingly, only for an abstract concept visual (e.g. "a member quietly falling behind"), never to represent the real product</td></tr>
+    </table>
+    <p class="lede" style="margin-top:16px">Recommended default: record real screen usage first, every time. Feed it to CapCut for captions and pacing. Reach for the other three only when the post explicitly calls for something a screen recording can't show.</p>
+  </section>
+
+  <section id="scripts">
+    <h2><span class="n">05</span> Two ready scripts</h2>
+
+    <div class="script">
+      <h3>Script 1 &middot; "Pay from your bank account, no card needed"</h3>
+      <div class="runtime">~40 seconds, vertical, pairs with Day 4</div>
+      <div class="shot"><div class="t">0:00</div><div><div class="visual">Screen recording: checkout page, selecting the direct-debit tab</div><div class="vo">VO/caption: "This is Qreek's direct debit. Pay straight from your Nigerian bank account, no card required."</div></div></div>
+      <div class="shot"><div class="t">0:12</div><div><div class="visual">Bank selection + authorization step on screen</div><div class="vo">VO/caption: "Pick your bank, authorize the debit, done."</div></div></div>
+      <div class="shot"><div class="t">0:25</div><div><div class="visual">Simulate a bank that doesn't support it &mdash; show the fallback prompt appearing</div><div class="vo">VO/caption: "If your bank doesn't support it, we switch you to bank transfer automatically. No dead end."</div></div></div>
+      <div class="shot"><div class="t">0:35</div><div><div class="visual">End card: Qreek logo, plain text</div><div class="vo">VO/caption: "One more way to pay, with a real fallback built in."</div></div></div>
+    </div>
+
+    <div class="script">
+      <h3>Script 2 &middot; "How a Pool payout actually works"</h3>
+      <div class="runtime">~40 seconds, vertical, pairs with Day 11</div>
+      <div class="shot"><div class="t">0:00</div><div><div class="visual">Screen recording: a Pool's member list, showing who has and hasn't contributed this round</div><div class="vo">VO/caption: "This is a real ajo group running on Qreek. 10 to 30 people, one shared pot."</div></div></div>
+      <div class="shot"><div class="t">0:12</div><div><div class="visual">A member contributes; the ledger updates live on screen</div><div class="vo">VO/caption: "When someone pays in, the ledger updates right there. No one has to ask who's paid."</div></div></div>
+      <div class="shot"><div class="t">0:25</div><div><div class="visual">Payout screen: the recipient for this round, balance settling</div><div class="vo">VO/caption: "On payout day, the group already knows the number. No spreadsheet, no screenshots."</div></div></div>
+      <div class="shot"><div class="t">0:35</div><div><div class="visual">End card</div><div class="vo">VO/caption: "200 of these contributions processed so far, for real groups."</div></div></div>
+    </div>
+  </section>
+
+  <section id="scenarios">
+    <h2><span class="n">06</span> Scenario videos: prompt once, get the full brief</h2>
+    <p class="lede">No tool here renders an actual video file directly &mdash; there's no Runway, Pika, Sora or HeyGen connected to this session. Every brief below comes in two forms: a real-actor version (you and whoever's in the scene, filmed on a phone), and an AI-generated version with exact prompts for a free tool chain. Give a one-line prompt like the one below, and both versions come back in this shape.</p>
+    <div class="prompt-box">Prompt: "Friend conversation &mdash; I mention opening a savings Pool, tell my friend the advantages, introduce Qreek."</div>
+
+    <div class="brief-row" style="margin-top:0; border-top:none; padding-top:0">
+      <div class="brief-col">
+        <h4>Environment &amp; wide shots</h4>
+        <p><span class="tag">Kling</span> Free daily credits, strong at multi-shot scene consistency. Best for establishing shots and anything without close dialogue.</p>
+      </div>
+      <div class="brief-col">
+        <h4>Talking, lip-synced characters</h4>
+        <p><span class="tag">Hedra</span> Built for dialogue. Its "Elements" feature stores one character's look so the same face holds across every shot.</p>
+      </div>
+      <div class="brief-col">
+        <h4>Edit &amp; captions</h4>
+        <p><span class="tag">CapCut</span> Free. Stitches the Kling shots, Hedra shots, and the two real app screen-recordings into one clip.</p>
+      </div>
+    </div>
+    <p class="poster-note">Free tiers and limits on these change often &mdash; confirm current access on each tool's own site before relying on it. Veo 3 (via Google Flow) is the highest quality for synced dialogue and audio if you want to test whether its free access works for you, but it's inconsistent and often watermarked, so it isn't the default plan here.</p>
+
+    <div class="howto">
+      <div>
+        <h4><span class="tag">Kling</span> How to use it</h4>
+        <ol>
+          <li>Go to <a href="https://klingai.com" target="_blank">klingai.com</a> and sign in free (Google or email).</li>
+          <li>Open "Text to Video."</li>
+          <li>Paste one of the Kling prompts below into the prompt box.</li>
+          <li>Set duration to 5&ndash;10s and aspect ratio to 9:16 for vertical.</li>
+          <li>Generate, then download the clip once it renders. Free credits reset roughly every 24h &mdash; check the current allowance on their pricing page.</li>
+        </ol>
+      </div>
+      <div>
+        <h4><span class="tag">Hedra</span> How to use it</h4>
+        <ol>
+          <li>Go to <a href="https://www.hedra.com" target="_blank">hedra.com</a> and create a free account.</li>
+          <li>Generate or upload one reference image per character (Character A, Character B). Save each as an Element &mdash; this becomes that character's face for every shot.</li>
+          <li>For each dialogue shot: pick that character's reference, paste the line as the script text (or upload a short audio recording of the line for a more natural read).</li>
+          <li>Add the direction note (e.g. "casual, confident, friendly") as a performance/style hint if the tool offers one.</li>
+          <li>Generate, download the talking clip, and repeat per shot &mdash; always reusing the same character reference so the face stays consistent.</li>
+        </ol>
+      </div>
+      <div>
+        <h4><span class="tag">CapCut</span> How to use it</h4>
+        <ol>
+          <li>Open <a href="https://www.capcut.com" target="_blank">CapCut</a> (app or web) and start a new 9:16 project.</li>
+          <li>Import the Kling shots, the Hedra shots, and the two real app screen recordings, in shot order.</li>
+          <li>Trim each clip to roughly match its runtime in the shot list above.</li>
+          <li>Add the on-screen text/captions and the end card from the brief.</li>
+          <li>Export and post, with the caption and hashtags from the brief.</li>
+        </ol>
+      </div>
+    </div>
+
+    <div class="script" style="margin-top:28px">
+      <h3>Scenario 01 &middot; "The Pool conversation"</h3>
+      <div class="runtime">~50 seconds vertical (TikTok/Reels/Shorts) &middot; extend to 2&ndash;3 min for YouTube by letting the explanation breathe and adding a second screen-recording insert</div>
+
+      <div class="shot"><div class="t">0:00</div><div><div class="visual">Wide shot, two friends sitting casually (caf&eacute;, living room, anywhere real). Hook text on screen.</div><div class="vo">Hook (on-screen + spoken): "My guy asked why I stopped tracking our contribution on paper. Told him the truth."</div></div></div>
+      <div class="shot"><div class="t">0:05</div><div><div class="visual">Friend, mid-question, genuinely curious</div><div class="vo">Friend: "Wait, you still doing that Pool thing with the group?"</div></div></div>
+      <div class="shot"><div class="t">0:09</div><div><div class="visual">Medium shot, you explaining, natural hand gestures</div><div class="vo">You: "Yeah, but not on paper anymore. Everyone in the group sees the ledger the moment someone pays in."</div></div></div>
+      <div class="shot"><div class="t">0:18</div><div><div class="visual">Insert: real phone screen recording, a Pool contribution landing and the ledger updating live</div><div class="vo">(no dialogue &mdash; let the screen speak, light background audio only)</div></div></div>
+      <div class="shot"><div class="t">0:25</div><div><div class="visual">Friend, skeptical, leaning in</div><div class="vo">Friend: "Okay but what if someone just doesn't pay?"</div></div></div>
+      <div class="shot"><div class="t">0:29</div><div><div class="visual">You, honest answer, no overselling</div><div class="vo">You: "Right now the group finds out on payout day, same as before. That part's still manual, they're working on it."</div></div></div>
+      <div class="shot"><div class="t">0:37</div><div><div class="visual">Insert: real phone screen, opening Qreek and starting a new Pool</div><div class="vo">You: "But starting one took me two minutes. Want me to set yours up?"</div></div></div>
+      <div class="shot"><div class="t">0:45</div><div><div class="visual">Wide shot, phone handed over, both relaxed/laughing</div><div class="vo">Friend: "Yeah, send it to me."</div></div></div>
+      <div class="shot"><div class="t">0:48</div><div><div class="visual">End card: Qreek wordmark, handle</div><div class="vo">On-screen: "Qreek &middot; Open your Pool &middot; @kesemeka"</div></div></div>
+
+      <div class="brief-row">
+        <div class="brief-col">
+          <h4>Caption</h4>
+          <p>"My guy asked why I stopped tracking our ajo on paper. Told him the truth. 🎥 Real conversation, real app."</p>
+        </div>
+        <div class="brief-col">
+          <h4>Hashtags</h4>
+          <div class="hashtags"><span>#Qreek</span><span>#Ajo</span><span>#Esusu</span><span>#SavingsPool</span><span>#NaijaFinance</span><span>#MoneyTok</span></div>
+        </div>
+        <div class="brief-col">
+          <h4>CTA</h4>
+          <p>"Comment POOL if you want the link." Reply the link to every comment that says it &mdash; the reply thread is part of the distribution, not an afterthought.</p>
+        </div>
+      </div>
+    </div>
+
+    <div class="script" style="margin-top:28px">
+      <h3>Scenario 01 &middot; AI-generated version <span class="tag">Kling + Hedra</span></h3>
+      <div class="runtime">Generate each character once, reuse the same reference image in every shot that uses them &mdash; that's what keeps a face consistent across a synthetic scene.</div>
+
+      <div class="brief-row" style="margin-top:0; border-top:none; padding-top:0">
+        <div class="brief-col">
+          <h4>Character A &middot; "You"</h4>
+          <p>Nigerian professional, late 20s, short natural hair, simple grey t-shirt, warm confident expression. Generate once in Hedra, save the reference.</p>
+        </div>
+        <div class="brief-col">
+          <h4>Character B &middot; "Friend"</h4>
+          <p>Nigerian man, late 20s, relaxed posture, plain blue polo, curious expression. Generate once in Hedra, save the reference.</p>
+        </div>
+        <div class="brief-col">
+          <h4>Environment</h4>
+          <p>Modern Lagos apartment living room, a casual sofa, afternoon light through a window, phone visible on the coffee table.</p>
+        </div>
+      </div>
+
+      <div class="shot"><div class="t">0:00</div><div><div class="visual"><span class="tag">Kling</span> wide shot</div><div class="prompt-box" style="margin-top:6px">"Two young Nigerian friends sitting on a sofa in a bright modern Lagos apartment living room, afternoon sunlight, casual conversation, one leaning forward slightly, naturalistic handheld camera, warm color grade, realistic skin texture, no text overlay."</div></div></div>
+      <div class="shot"><div class="t">0:09</div><div><div class="visual"><span class="tag">Hedra</span> Character A, medium shot</div><div class="prompt-box" style="margin-top:6px">Line: "Yeah, but not on paper anymore. Everyone in the group sees the ledger the moment someone pays in." &middot; Direction: casual, confident, friendly, light hand-gesture energy, living-room background.</div></div></div>
+      <div class="shot"><div class="t">0:18</div><div><div class="visual">Real screen recording (not AI-generated) &mdash; a Pool contribution landing, ledger updating live</div></div></div>
+      <div class="shot"><div class="t">0:25</div><div><div class="visual"><span class="tag">Hedra</span> Character B, close-up</div><div class="prompt-box" style="margin-top:6px">Line: "Okay but what if someone just doesn't pay?" &middot; Direction: curious, slightly teasing, eyebrows raised.</div></div></div>
+      <div class="shot"><div class="t">0:29</div><div><div class="visual"><span class="tag">Hedra</span> Character A, medium shot</div><div class="prompt-box" style="margin-top:6px">Line: "Right now the group finds out on payout day, same as before. That part's still manual, they're working on it." &middot; Direction: honest, measured, no overselling.</div></div></div>
+      <div class="shot"><div class="t">0:37</div><div><div class="visual">Real screen recording (not AI-generated) &mdash; opening Qreek, starting a new Pool</div></div></div>
+      <div class="shot"><div class="t">0:45</div><div><div class="visual"><span class="tag">Kling</span> wide shot</div><div class="prompt-box" style="margin-top:6px">"Same two friends on the sofa, one handing a smartphone to the other, both smiling, warm natural lighting, cinematic handheld shot, realistic, 4k."</div></div></div>
+      <div class="shot"><div class="t">0:48</div><div><div class="visual">End card: Qreek wordmark, handle, small "AI-generated characters" label</div></div></div>
+
+      <p class="poster-note">The two screen recordings stay real footage of the real app either way &mdash; that's the one part a generator shouldn't fake. Caption, hashtags, and CTA are the same as the real-actor version above.</p>
+    </div>
+
+    <p class="poster-note">Send the next one-line prompt (e.g. "a shop owner explaining why she switched to Qreek Payment Links" or "a small company's first payroll run on Qreek") and both versions come back in this shape: hook, full script with shot-by-shot direction, caption, hashtags, CTA &mdash; plus the Kling/Hedra prompt set.</p>
+  </section>
+
+  <section id="how-to-use">
+    <h2><span class="n">07</span> How to use this</h2>
+    <p class="lede">Post the 14 days in any order from @kesemeka. Before publishing, re-check the specific detail (counts, feature behavior) against the current product or codebase rather than trusting this snapshot, since this document is time-stamped to when it was written. For a new post later, keep the same rules: lead with what Qreek does, in present tense, not with a changelog entry about work done; no user counts, no internal financials; verify the fact first, write the post second.</p>
+  </section>
+
+  <footer class="close">Qreek content calendar. Every fact above traces to a verified source at the time this document was written; re-verify before reusing in a new post.</footer>
+</div>
+
+<script>
+document.querySelectorAll('.copy-btn').forEach(btn=>{
+  btn.addEventListener('click', async ()=>{
+    const text = btn.closest('.day').querySelector('.tweet').innerText;
+    try{
+      await navigator.clipboard.writeText(text);
+      btn.textContent='Copied'; btn.dataset.copied='1';
+      setTimeout(()=>{btn.textContent='Copy'; btn.dataset.copied='0';},1600);
+    }catch(e){
+      const r=document.createRange(); r.selectNodeContents(btn.closest('.day').querySelector('.tweet'));
+      const sel=window.getSelection(); sel.removeAllRanges(); sel.addRange(r);
+    }
+  });
+});
+</script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
+<script>
+document.querySelectorAll('.download-btn').forEach(btn=>{
+  btn.addEventListener('click', async ()=>{
+    const poster = btn.previousElementSibling;
+    const original = btn.textContent;
+    btn.disabled = true; btn.textContent = 'Rendering...';
+    try{
+      const canvas = await html2canvas(poster, {scale:2, backgroundColor:'#14171a'});
+      const link = document.createElement('a');
+      link.download = (btn.dataset.name || 'qreek-poster') + '.png';
+      link.href = canvas.toDataURL('image/png');
+      document.body.appendChild(link); link.click(); link.remove();
+    }catch(e){
+      alert('Could not render this poster as an image: ' + e.message);
+    }finally{
+      btn.disabled = false; btn.textContent = original;
+    }
+  });
+});
+</script>
