@@ -36,7 +36,8 @@ import os
 import random
 import string
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 logger = logging.getLogger(__name__)
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -1718,16 +1719,62 @@ async def init_bank_transfer(
     existing = existing_r.scalar_one_or_none()
     if existing and existing.status in ("completed", "split_settlement"):
         return {"already_paid": True, "tx_ref": existing.reference, "status": existing.status}
+    requested_ref = ref
+    is_existing_attempt = existing is not None
     if existing:
         ref = existing.reference
 
     if not existing:
-        await _create_direct_charge_tx(
+        created_tx = await _create_direct_charge_tx(
             db, link,
             payer_name=payer_name, payer_phone=payer_phone,
             recipient_amount=recipient_amount, checkout_amount=checkout_amount,
             fee=fee, fee_pct=link_fee_pct, provider_fee_estimate=provider_fee_estimate,
             payment_description=payment_description, idempotency_key=idempotency_key, ref=ref,
+        )
+        ref = created_tx.reference
+        is_existing_attempt = ref != requested_ref
+
+    # Serialize attempts sharing an idempotency key, then reuse the exact
+    # Flutterwave-generated account saved for this transaction.
+    tx_result = await db.execute(
+        select(Transaction).where(Transaction.reference == ref).with_for_update()
+    )
+    tx = tx_result.scalar_one_or_none()
+    if not tx:
+        raise HTTPException(status_code=404, detail="Payment attempt not found.")
+    saved_result = await db.execute(
+        select(PaymentEvent)
+        .where(
+            PaymentEvent.reference == ref,
+            PaymentEvent.event_type == "flutterwave.bank_transfer.account_created",
+        )
+        .order_by(desc(PaymentEvent.created_at))
+        .limit(1)
+    )
+    saved_event = saved_result.scalar_one_or_none()
+    if saved_event:
+        details = saved_event.payload or {}
+        expiration = datetime.fromisoformat(details["expires_at"])
+        remaining = max(0, int((expiration - datetime.now(timezone.utc)).total_seconds()))
+        await db.commit()
+        return {
+            "tx_ref": ref,
+            "checkout_amount": checkout_amount,
+            "transfer_amount": details.get("transfer_amount") or checkout_amount,
+            "recipient_amount": recipient_amount,
+            "account_number": details["account_number"],
+            "account_bank": details["account_bank"],
+            "transfer_note": details.get("transfer_note"),
+            "account_expiration": details.get("account_expiration"),
+            "expires_at": details["expires_at"],
+            "expiry_seconds": remaining,
+        }
+    if is_existing_attempt:
+        await db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail="This payment attempt is still being prepared. Please retry shortly or start a new attempt.",
         )
 
     try:
@@ -1752,18 +1799,57 @@ async def init_bank_transfer(
         data.get("authorization") or
         {}
     )
-    logger.info("bank_transfer authorization fields: %s", authorization)
     account_number   = authorization.get("transfer_account", "")
     account_bank     = authorization.get("transfer_bank", "")
+    transfer_note    = authorization.get("transfer_note")
+    account_expiration = authorization.get("account_expiration")
+    logger.info(
+        "bank_transfer authorization received: ref=%s bank=%s account_last4=%s",
+        ref, account_bank, account_number[-4:] if account_number else "",
+    )
     expiry_seconds   = int(authorization.get("transfer_amount_validity") or 1800)
+    expires_at = None
+    if account_expiration:
+        try:
+            expires_at = datetime.fromisoformat(str(account_expiration).replace("Z", "+00:00"))
+            if expires_at.tzinfo is None:
+                expires_at = expires_at.replace(tzinfo=ZoneInfo("Africa/Lagos"))
+            expiry_seconds = max(0, int((expires_at - datetime.now(timezone.utc)).total_seconds()))
+        except (TypeError, ValueError):
+            expires_at = None
+    if expires_at is None:
+        expires_at = datetime.now(timezone.utc) + timedelta(seconds=expiry_seconds)
+    if not account_number or not account_bank:
+        await db.rollback()
+        raise HTTPException(status_code=502, detail="Flutterwave did not return bank transfer account details.")
+
+    saved_details = {
+        "account_number": account_number,
+        "account_bank": account_bank,
+        "transfer_note": transfer_note,
+        "transfer_amount": authorization.get("transfer_amount"),
+        "account_expiration": account_expiration,
+        "expires_at": expires_at.isoformat(),
+    }
+    db.add(PaymentEvent(
+        provider="flutterwave",
+        reference=ref,
+        event_type="flutterwave.bank_transfer.account_created",
+        status="pending",
+        payload=saved_details,
+    ))
+    await db.commit()
 
     return {
         "tx_ref": ref,
         "checkout_amount": checkout_amount,
+        "transfer_amount": authorization.get("transfer_amount") or checkout_amount,
         "recipient_amount": recipient_amount,
         "account_number": account_number,
         "account_bank": account_bank,
-        "account_name": "Qreek Pay",
+        "transfer_note": transfer_note,
+        "account_expiration": account_expiration,
+        "expires_at": expires_at.isoformat(),
         "expiry_seconds": expiry_seconds,
     }
 

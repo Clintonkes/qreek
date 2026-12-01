@@ -524,14 +524,24 @@ async def bank_transfer_charge(*, payload: dict) -> dict:
             headers=_headers(),
             json=payload,
         )
-        logger.info("FW bank transfer charge: status=%s body=%s", response.status_code, response.text[:600])
         if response.is_error:
+            logger.warning("FW bank transfer charge failed: status=%s", response.status_code)
             raise FlutterwaveAPIError(
                 f"Bank transfer charge failed ({response.status_code})",
                 status_code=response.status_code,
-                response_text=response.text[:1000],
+                response_text="Flutterwave rejected the bank transfer charge request.",
             )
-        return response.json()
+        result = response.json()
+        authorization = (result.get("meta") or {}).get("authorization") or {}
+        account_number = authorization.get("transfer_account") or ""
+        logger.info(
+            "FW bank transfer charge created: status=%s ref=%s bank=%s account_last4=%s",
+            response.status_code,
+            payload.get("tx_ref"),
+            authorization.get("transfer_bank"),
+            account_number[-4:],
+        )
+        return result
 
 
 async def ussd_charge(*, payload: dict) -> dict:
