@@ -293,10 +293,26 @@ async def finalize_payroll_checkout(db: AsyncSession, tx_ref: str, transaction_i
     verified = await verify_transaction(transaction_id)
     vdata = verified.get("data", {})
     vstatus = str(vdata.get("status", "")).lower()
-    if vstatus != "successful":
+    verified_ref = str(vdata.get("tx_ref") or "")
+    verified_currency = str(vdata.get("currency") or "").upper()
+    try:
+        verified_amount = float(vdata.get("amount") or 0)
+        expected_amount = float(tx.gross_amount or tx.amount or 0)
+    except (TypeError, ValueError):
+        verified_amount = 0
+        expected_amount = -1
+    if (
+        vstatus != "successful"
+        or verified_ref != tx_ref
+        or verified_currency != "NGN"
+        or abs(verified_amount - expected_amount) > 0.01
+    ):
         tx.status = "failed"
         await db.commit()
-        logger.warning("Payroll checkout %s: Flutterwave status is %s", tx_ref, vstatus)
+        logger.warning(
+            "Payroll checkout verification mismatch: ref=%s flw_status=%s verified_ref=%s currency=%s amount=%s expected=%s",
+            tx_ref, vstatus, verified_ref, verified_currency, verified_amount, expected_amount,
+        )
         return {"status": "failed"}
 
     company_id = None

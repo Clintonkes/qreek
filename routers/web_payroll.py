@@ -18,7 +18,8 @@ Flow:
 """
 import asyncio, csv, io, uuid, re, os
 import logging
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 from fastapi import APIRouter, Depends, HTTPException, Request, Header
 from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -33,13 +34,14 @@ from core.banks import resolve_bank, BANKS
 from services.security_service import is_frozen, pin_attempts_remaining, verify_transaction_pin, verify_company_payment_pin, set_company_payment_pin
 from services.payment_service import debit_ngn_or_reject, refund_ngn, debit_company_wallet_or_reject, refund_company_wallet
 from core.payout import best_payout, settle_fee
-from services.flutterwave_service import resolve_account
+from services.flutterwave_service import bank_transfer_charge, resolve_account, verify_transaction_by_reference
 from services.sms_service import send_sms as send_payout_sms
 from routers.web_flutterwave import finalize_payroll_checkout
 
 router = APIRouter(prefix="/api/v1/payroll", tags=["payroll"])
 
 FEE_PCT = 0.002    # 0.2% per direct payroll payment
+FLW_PUBLIC_KEY = os.getenv("FLW_PUBLIC_KEY", "")
 logger = logging.getLogger(__name__)
 
 
@@ -110,6 +112,10 @@ class PayrollCheckoutConfirmIn(BaseModel):
     tx_ref: str
     transaction_id: str | int
     status: str | None = None
+
+
+class PayrollBankTransferInitIn(BaseModel):
+    tx_ref: str
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
@@ -1468,13 +1474,52 @@ async def create_payroll_checkout(
     # Check company has a payment PIN before verifying
     if not co.payment_pin_hash:
         raise HTTPException(status_code=400, detail="You haven't set a payroll transaction PIN yet. Set one in Settings first.")
+    if not FLW_PUBLIC_KEY:
+        raise HTTPException(status_code=503, detail="Payroll checkout is not configured. Please contact support.")
 
     # Verify payment PIN before allowing checkout
     ok = await verify_company_payment_pin(db, co.id, body.pin)
     if not ok:
         raise HTTPException(status_code=403, detail="Incorrect payroll transaction PIN.")
 
-    from services.flutterwave_service import initialize_checkout, query_transaction_fee
+    # Reuse an open attempt for this run; creating another payable reference can
+    # expose the employer to a duplicate charge if two attempts both complete.
+    pending_result = await db.execute(
+        select(Transaction)
+        .where(
+            Transaction.user_phone == phone,
+            Transaction.tx_type == "payroll_payment",
+            Transaction.status == "pending",
+        )
+        .order_by(desc(Transaction.created_at))
+    )
+    pending_tx = next((
+        candidate for candidate in pending_result.scalars().all()
+        if (candidate.event_metadata or {}).get("run_id") == run.id
+        and (candidate.event_metadata or {}).get("company_id") == co.id
+    ), None)
+    if pending_tx:
+        ref = pending_tx.reference
+        amount = pending_tx.gross_amount or pending_tx.amount
+        return {
+            "reference": ref,
+            "tx_ref": ref,
+            "amount": amount,
+            "currency": "NGN",
+            "payment_config": {
+                "public_key": FLW_PUBLIC_KEY,
+                "tx_ref": ref,
+                "amount": amount,
+                "currency": "NGN",
+                "payment_options": "card",
+                "customer": {"email": co.email or f"{phone}@qreekfinance.org", "phone_number": phone, "name": co.name},
+                "customizations": {"title": "Qreek Payroll", "description": f"Payroll {run.period_label} — {co.name}"},
+                "meta": {"company_id": co.id, "run_id": run.id, "tx_ref": ref},
+            },
+            "message": "Resuming the pending Qreek payroll checkout.",
+        }
+
+    from services.flutterwave_service import query_transaction_fee
 
     # Gross-up: employer pays total salaries + Qreek fee + Flutterwave processing fee.
     # Two iterations converge the estimate because the provider fee is a function of
@@ -1500,24 +1545,13 @@ async def create_payroll_checkout(
         user_phone=phone, tx_type="payroll_payment",
         currency="NGN", amount=checkout_amount, ngn_amount=run.total_gross,
         gross_amount=checkout_amount, qreek_fee=qreek_fee, provider_fee=provider_fee,
-        net_amount=run.total_gross, status="pending", reference=ref,
+        net_amount=run.total_gross, status="pending", provider="flutterwave", reference=ref, tx_ref=ref,
         payment_description=f"Payroll {run.period_label} — {co.name}",
     )
     tx.event_metadata = {"company_id": co.id, "run_id": run.id}
     db.add(tx)
     await db.flush()
 
-    frontend_url = os.getenv("FRONTEND_URL", "https://qreekfinance.org").rstrip("/")
-    checkout = await initialize_checkout(
-        tx_ref=ref, amount=checkout_amount,
-        customer_name=co.name, customer_phone=phone,
-        redirect_url=f"{frontend_url}/enterprise/payroll/{run.id}/checkout/return",
-        title=f"Payroll — {run.period_label}",
-        description=f"NGN {run.total_gross:,.2f} salaries + NGN {qreek_fee:,.2f} Qreek fee + NGN {provider_fee:,.2f} processing fee — {co.name}",
-        metadata={"company_id": co.id, "run_id": run.id, "tx_ref": ref},
-    )
-
-    tx.provider_checkout_url = checkout.get("data", {}).get("link")
     await db.commit()
 
     # Audit log
@@ -1526,10 +1560,188 @@ async def create_payroll_checkout(
     await db.commit()
 
     return {
-        "checkout_url": tx.provider_checkout_url,
         "reference": ref,
-        "message": "Proceed to Flutterwave checkout to pay for this payroll run.",
+        "tx_ref": ref,
+        "amount": checkout_amount,
+        "currency": "NGN",
+        "payment_config": {
+            "public_key": FLW_PUBLIC_KEY,
+            "tx_ref": ref,
+            "amount": checkout_amount,
+            "currency": "NGN",
+            "payment_options": "card",
+            "customer": {
+                "email": co.email or f"{phone}@qreekfinance.org",
+                "phone_number": phone,
+                "name": co.name,
+            },
+            "customizations": {
+                "title": "Qreek Payroll",
+                "description": f"Payroll {run.period_label} — {co.name}",
+            },
+            "meta": {"company_id": co.id, "run_id": run.id, "tx_ref": ref},
+        },
+        "message": "Choose card or bank transfer to fund this payroll run.",
     }
+
+
+@router.post("/runs/{run_id}/checkout/bank-transfer")
+async def init_payroll_bank_transfer(
+    run_id: str,
+    body: PayrollBankTransferInitIn,
+    claims: dict = Depends(decode_token),
+    db: AsyncSession = Depends(get_db),
+    company_id: Optional[str] = Header(None, alias="x-company-id"),
+):
+    """Create/reuse Flutterwave's transfer account for this PIN-authorized payroll checkout."""
+    phone = claims["phone"]
+    co = await _get_company(db, phone, company_id)
+    run_result = await db.execute(
+        select(PayrollRun).where(PayrollRun.id == run_id, PayrollRun.company_id == co.id)
+    )
+    run = run_result.scalar_one_or_none()
+    if not run:
+        raise HTTPException(status_code=404, detail="Payroll run not found.")
+    if run.status != "pending":
+        raise HTTPException(status_code=400, detail=f"Run is already {run.status}.")
+    if not body.tx_ref.startswith("QRK_PRCK_"):
+        raise HTTPException(status_code=400, detail="Invalid payroll checkout reference.")
+
+    tx_result = await db.execute(
+        select(Transaction).where(Transaction.reference == body.tx_ref).with_for_update()
+    )
+    tx = tx_result.scalar_one_or_none()
+    if not tx or tx.tx_type != "payroll_payment":
+        raise HTTPException(status_code=404, detail="Payroll payment attempt not found.")
+    metadata = tx.event_metadata or {}
+    if metadata.get("run_id") != run.id or metadata.get("company_id") != co.id:
+        raise HTTPException(status_code=403, detail="This checkout does not belong to this payroll run.")
+    if tx.status == "completed":
+        return {"already_paid": True, "tx_ref": body.tx_ref}
+    if tx.status != "pending":
+        raise HTTPException(status_code=409, detail="This payment attempt is no longer active. Confirm the PIN to start a new attempt.")
+
+    event_result = await db.execute(
+        select(PaymentEvent)
+        .where(
+            PaymentEvent.reference == body.tx_ref,
+            PaymentEvent.event_type == "payroll.bank_transfer.account_created",
+        )
+        .order_by(desc(PaymentEvent.created_at))
+        .limit(1)
+    )
+    saved_event = event_result.scalar_one_or_none()
+    if saved_event:
+        details = saved_event.payload or {}
+        expires_at = datetime.fromisoformat(details["expires_at"])
+        seconds_left = max(0, int((expires_at - datetime.now(timezone.utc)).total_seconds()))
+        await db.commit()
+        return {**details, "tx_ref": body.tx_ref, "expiry_seconds": seconds_left}
+
+    try:
+        result = await bank_transfer_charge(payload={
+            "tx_ref": body.tx_ref,
+            "amount": tx.amount,
+            "currency": "NGN",
+            "email": co.email or f"{phone}@qreekfinance.org",
+            "phone_number": phone,
+            "fullname": co.name,
+            "meta": {"company_id": co.id, "run_id": run.id, "tx_ref": body.tx_ref},
+        })
+    except Exception as exc:
+        await db.rollback()
+        logger.warning("payroll.bank_transfer.init.failed: run=%s reason=%s", run.id, str(exc)[:200])
+        raise HTTPException(status_code=502, detail="Could not prepare the bank transfer. Please try again.") from exc
+
+    data = result.get("data") or {}
+    authorization = (
+        (result.get("meta") or {}).get("authorization")
+        or (data.get("meta") or {}).get("authorization")
+        or data.get("authorization")
+        or {}
+    )
+    account_number = authorization.get("transfer_account") or ""
+    account_bank = authorization.get("transfer_bank") or ""
+    if not account_number or not account_bank:
+        await db.rollback()
+        raise HTTPException(status_code=502, detail="Flutterwave did not return transfer account details.")
+
+    transfer_note = authorization.get("transfer_note")
+    transfer_amount = authorization.get("transfer_amount") or tx.amount
+    expiration_value = authorization.get("account_expiration")
+    expiry_seconds = int(authorization.get("transfer_amount_validity") or 1800)
+    expires_at = None
+    if expiration_value:
+        try:
+            expires_at = datetime.fromisoformat(str(expiration_value).replace("Z", "+00:00"))
+            if expires_at.tzinfo is None:
+                expires_at = expires_at.replace(tzinfo=ZoneInfo("Africa/Lagos"))
+            expiry_seconds = max(0, int((expires_at - datetime.now(timezone.utc)).total_seconds()))
+        except (TypeError, ValueError):
+            expires_at = None
+    if expires_at is None:
+        expires_at = datetime.now(timezone.utc) + timedelta(seconds=expiry_seconds)
+
+    details = {
+        "account_number": account_number,
+        "account_bank": account_bank,
+        "transfer_note": transfer_note,
+        "transfer_amount": transfer_amount,
+        "checkout_amount": tx.amount,
+        "account_expiration": expiration_value,
+        "expires_at": expires_at.isoformat(),
+    }
+    db.add(PaymentEvent(
+        provider="flutterwave",
+        reference=body.tx_ref,
+        event_type="payroll.bank_transfer.account_created",
+        status="pending",
+        payload=details,
+    ))
+    await db.commit()
+    return {**details, "tx_ref": body.tx_ref, "expiry_seconds": expiry_seconds}
+
+
+@router.get("/runs/{run_id}/checkout/status/{tx_ref}")
+async def get_payroll_checkout_status(
+    run_id: str,
+    tx_ref: str,
+    claims: dict = Depends(decode_token),
+    db: AsyncSession = Depends(get_db),
+    company_id: Optional[str] = Header(None, alias="x-company-id"),
+):
+    """Read and reconcile a payroll checkout from its Qreek transaction reference."""
+    phone = claims["phone"]
+    co = await _get_company(db, phone, company_id)
+    run_result = await db.execute(
+        select(PayrollRun).where(PayrollRun.id == run_id, PayrollRun.company_id == co.id)
+    )
+    run = run_result.scalar_one_or_none()
+    if not run:
+        raise HTTPException(status_code=404, detail="Payroll run not found.")
+    tx_result = await db.execute(select(Transaction).where(Transaction.reference == tx_ref))
+    tx = tx_result.scalar_one_or_none()
+    if not tx or tx.tx_type != "payroll_payment":
+        raise HTTPException(status_code=404, detail="Payroll payment attempt not found.")
+    metadata = tx.event_metadata or {}
+    if metadata.get("run_id") != run.id or metadata.get("company_id") != co.id:
+        raise HTTPException(status_code=403, detail="This checkout does not belong to this payroll run.")
+
+    if tx.status != "completed":
+        try:
+            verified = await verify_transaction_by_reference(tx_ref)
+            verified_data = verified.get("data") or {}
+            transaction_id = verified_data.get("id")
+            if str(verified_data.get("status", "")).lower() == "successful" and transaction_id:
+                await finalize_payroll_checkout(db, tx_ref, transaction_id, verified)
+                await db.refresh(tx)
+                await db.refresh(run)
+            elif str(verified_data.get("status", "")).lower() in {"failed", "cancelled", "reversed"}:
+                tx.status = "failed"
+                await db.commit()
+        except Exception as exc:
+            logger.info("payroll.checkout.status.pending: ref=%s reason=%s", tx_ref, str(exc)[:150])
+    return {"payment": {"tx_ref": tx_ref, "status": tx.status, "run_status": run.status}}
 
 
 @router.post("/runs/{run_id}/checkout/confirm")
@@ -1560,9 +1772,15 @@ async def confirm_payroll_checkout(
         logger.warning("payroll.checkout.return.failed: run=%s company=%s reason=run_not_found", run_id, co.id)
         raise HTTPException(status_code=404, detail="Payroll run not found.")
 
-    if body.tx_ref and not body.tx_ref.startswith("QRK_PRCK_"):
+    if not body.tx_ref.startswith("QRK_PRCK_") or not str(body.transaction_id).strip():
         logger.warning("payroll.checkout.return.failed: run=%s tx_ref=%s reason=invalid_reference", run_id, body.tx_ref)
         raise HTTPException(status_code=400, detail="Invalid payroll checkout reference.")
+
+    tx_result = await db.execute(select(Transaction).where(Transaction.reference == body.tx_ref))
+    tx = tx_result.scalar_one_or_none()
+    metadata = tx.event_metadata or {} if tx else {}
+    if not tx or metadata.get("run_id") != run.id or metadata.get("company_id") != co.id:
+        raise HTTPException(status_code=403, detail="This payment does not belong to this payroll run.")
 
     normalized_status = (body.status or "successful").lower()
     if normalized_status in {"completed", "complete", "success", "approved"}:
@@ -1577,6 +1795,8 @@ async def confirm_payroll_checkout(
         body.transaction_id,
         result.get("status"),
     )
+    if result.get("status") not in {"completed", "already_completed", "already_processing"}:
+        raise HTTPException(status_code=400, detail="Flutterwave has not confirmed this payroll payment.")
     return {"message": "Payroll checkout confirmed.", "result": result, "run_id": run.id}
 
 
