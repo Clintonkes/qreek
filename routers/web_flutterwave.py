@@ -8,10 +8,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from database.models import Company, Employee, PayrollEntry, PayrollRun, Transaction
 from database.session import get_db
 from core.payout import best_payout, settle_fee
+from core.instant_payout import apply_transfer_result
 from routers.web_payment_links import finalize_flutterwave_link_payment
 from services.payment_event_logger import log_payment_event
 import logging
-from services.flutterwave_service import verify_webhook_signature, verify_transaction
+from services.flutterwave_service import get_transfer, verify_webhook_signature, verify_transaction
 
 logger = logging.getLogger(__name__)
 from services.sms_service import send_sms as send_transfer_sms
@@ -39,15 +40,49 @@ async def flutterwave_webhook(request: Request, db: AsyncSession = Depends(get_d
     tx_ref = data.get("tx_ref")
     transaction_id = data.get("id")
 
-    logger.info("Flutterwave webhook received: %s %s", event, tx_ref)
+    transfer_ref = data.get("reference") if str(event or "").startswith("transfer") else None
+    logger.info("Flutterwave webhook received: %s %s", event, tx_ref or transfer_ref)
     await log_payment_event(
         db,
         event_type=f"flutterwave.webhook.{event or 'unknown'}",
-        reference=tx_ref,
+        reference=tx_ref or transfer_ref,
         transaction_id=transaction_id,
         status=data.get("status") or "received",
         payload={"event": event, "data": data},
     )
+
+    # Instant link payouts: transfer events carry `reference` ({tx_ref}_PO{n}), not tx_ref.
+    if transfer_ref and str(transfer_ref).startswith("QRK_LNK_"):
+        await db.commit()
+        try:
+            await apply_transfer_result(db, transfer_ref, transaction_id)
+        except Exception as exc:
+            await db.rollback()
+            logger.exception("Could not record instant payout result %s: %s", transfer_ref, exc)
+            await log_payment_event(db, event_type="instant_payout.webhook_failed", reference=transfer_ref, transaction_id=transaction_id, status="failed", message=str(exc)[:1000])
+            await db.commit()
+            return Response(status_code=500, content="Could not record transfer result")
+        return Response(status_code=200, content="OK")
+
+    # BUG FIX: payroll payouts are transfers too, so their result arrives with
+    # data.reference (QRK_PR_… / QRK_PR_RETRY_…) and no tx_ref. The handler below
+    # used to be keyed on tx_ref only, so employee payouts were never marked settled.
+    if transfer_ref and str(transfer_ref).startswith("QRK_PR_"):
+        await db.commit()
+        try:
+            fetched = (await get_transfer(transaction_id)).get("data") or {}
+            if fetched.get("reference") != transfer_ref:
+                raise ValueError(f"Transfer {transaction_id} reference mismatch: {fetched.get('reference')}")
+            # Use Flutterwave's own record of the outcome, not the webhook body.
+            verified_payload = {**payload, "data": {**data, "status": fetched.get("status"), "complete_message": fetched.get("complete_message") or data.get("complete_message")}}
+            await finalize_payroll_transfer(db, transfer_ref, transaction_id, verified_payload)
+        except Exception as exc:
+            await db.rollback()
+            logger.exception("Could not record payroll transfer result %s: %s", transfer_ref, exc)
+            await log_payment_event(db, event_type="flutterwave.webhook.payroll_transfer_failed", reference=transfer_ref, transaction_id=transaction_id, status="failed", message=str(exc)[:1000])
+            await db.commit()
+            return Response(status_code=500, content="Could not record payroll transfer result")
+        return Response(status_code=200, content="OK")
 
     if tx_ref and str(tx_ref).startswith("QRK_LNK_"):
         try:

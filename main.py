@@ -12,6 +12,7 @@ Flow:
 """
 
 from contextlib import asynccontextmanager
+import asyncio
 import json
 import logging
 import time
@@ -20,13 +21,13 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from starlette.requests import Request
 from database.session import init_db
+from core.instant_payout import log_settings as log_instant_payout_settings, run_retry_loop as run_instant_payout_retry_loop
+from core.logging_setup import configure_logging, end_request, start_request
+import uuid
 from routers import web_auth, web_rates, web_wallet, web_pools, web_family, web_alerts, web_ws, web_payroll, web_payment_links, web_flutterwave, web_admin, web_saved_cards
 import os
 
-logging.basicConfig(
-    level=os.getenv("LOG_LEVEL", "INFO").upper(),
-    format="%(asctime)s %(levelname)s %(name)s %(message)s",
-)
+configure_logging()
 logger = logging.getLogger("qreek.api")
 
 _EXTRA_ORIGINS = [o.strip() for o in os.getenv("FRONTEND_URL", "").split(",") if o.strip()]
@@ -56,7 +57,13 @@ async def lifespan(app: FastAPI):
     Handles the initialization of the database on startup.
     """
     await init_db()
+    logger.info("startup: database ready")
+    log_instant_payout_settings()
+    # Resends queued instant link payouts and reconciles ones whose webhook never came.
+    retry_task = asyncio.create_task(run_instant_payout_retry_loop())
     yield
+    logger.info("shutdown: stopping background tasks")
+    retry_task.cancel()
 
 
 app = FastAPI(title="Qreek Web API", version="1.0.0", lifespan=lifespan)
@@ -81,33 +88,41 @@ async def request_logger(request: Request, call_next):
     target = f"{path}?{query}" if query else path
     ip_header = request.headers.get("x-forwarded-for", "")
     client_ip = ip_header.split(",")[0].strip() if ip_header else (request.client.host if request.client else "-")
+    # Reuse an incoming id (e.g. from a proxy) so logs can be matched end to end.
+    incoming_id = (request.headers.get("x-request-id") or "").strip()[:64]
+    request_id = incoming_id or uuid.uuid4().hex[:12]
+    ctx_token = start_request(request_id)
 
     try:
-        response = await call_next(request)
-    except Exception:
+        try:
+            response = await call_next(request)
+        except Exception:
+            elapsed_ms = round((time.perf_counter() - started) * 1000, 2)
+            logger.exception("%s %s → 500 (%sms) ip=%s", method, target, elapsed_ms, client_ip)
+            return JSONResponse(
+                status_code=500,
+                content={"detail": "Internal server error. Please try again or contact support."},
+                headers={**_cors_headers(request.headers.get("origin")), "X-Request-ID": request_id},
+            )
+
         elapsed_ms = round((time.perf_counter() - started) * 1000, 2)
-        logger.exception("%s %s → 500 (%sms) ip=%s", method, target, elapsed_ms, client_ip)
-        return JSONResponse(
-            status_code=500,
-            content={"detail": "Internal server error. Please try again or contact support."},
-            headers=_cors_headers(request.headers.get("origin")),
-        )
+        status = response.status_code
+        log_line = "%s %s → %s (%sms) ip=%s"
+        args = (method, target, status, elapsed_ms, client_ip)
+        if status >= 500:
+            logger.error(log_line, *args)
+        elif status >= 400:
+            logger.warning(log_line, *args)
+        else:
+            logger.info(log_line, *args)
 
-    elapsed_ms = round((time.perf_counter() - started) * 1000, 2)
-    status = response.status_code
-    log_line = "%s %s → %s (%sms) ip=%s"
-    args = (method, target, status, elapsed_ms, client_ip)
-    if status >= 500:
-        logger.error(log_line, *args)
-    elif status >= 400:
-        logger.warning(log_line, *args)
-    else:
-        logger.info(log_line, *args)
-
-    for header, value in _SECURITY_HEADERS.items():
-        response.headers[header] = value
-
-    return response
+        for header, value in _SECURITY_HEADERS.items():
+            response.headers[header] = value
+        # Lets support ask a user for the id shown in their browser's network tab.
+        response.headers["X-Request-ID"] = request_id
+        return response
+    finally:
+        end_request(ctx_token)
 
 app.add_middleware(
     CORSMiddleware,

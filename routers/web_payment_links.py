@@ -55,6 +55,7 @@ from routers.web_auth import _redis_call, normalise_phone
 from services.payment_event_logger import log_payment_event
 from services.flutterwave_service import FlutterwaveAPIError, bank_transfer_charge, charge_with_token, create_collection_subaccount, find_collection_subaccount, initialize_checkout, query_transaction_fee, resolve_account, update_subaccount, update_subaccount_split, ussd_charge, validate_charge, verify_transaction, verify_transaction_by_reference
 from services.sms_service import send_link_payment_received_sms, send_payment_receipt_sms, send_sms
+from core.instant_payout import INSTANT_FINALIZED_STATUSES, is_instant, reserve_instant_payout, send_payout
 
 router = APIRouter(prefix="/api/v1/payment-links", tags=["payment-links"])
 
@@ -574,7 +575,7 @@ async def finalize_flutterwave_link_payment(
         await log_payment_event(db, event_type="payment.finalize.missing_link", reference=tx_ref, transaction_id=transaction_id, status="failed")
         raise HTTPException(status_code=404, detail="Payment link not found for reference.")
 
-    if tx.status == "completed" and tx.payout_status in ("completed", "split_settlement"):
+    if tx.status == "completed" and tx.payout_status in ("completed", "split_settlement", *INSTANT_FINALIZED_STATUSES):
         await log_payment_event(db, event_type="payment.finalize.idempotent_completed", reference=tx_ref, transaction_id=transaction_id, status="completed")
         return {"payment": _payment_dict(tx)}
 
@@ -625,6 +626,57 @@ async def finalize_flutterwave_link_payment(
 
     if save_card_for_phone:
         await _save_card_token(db, owner_phone=save_card_for_phone, card_data=data.get("card") or {})
+
+    # INSTANT PAYOUT PATH: this payment was collected without a split (decided at
+    # bank-transfer init, see core/instant_payout.py), so the whole amount is in
+    # Qreek's Flutterwave balance. Send the recipient's share from the float now.
+    if is_instant(tx):
+        was_unpaid = tx.status != "completed"
+        tx.status = "completed"
+        tx.provider = "flutterwave"
+        if was_unpaid:
+            link.use_count = (link.use_count or 0) + 1
+            link.total_collected = (link.total_collected or 0) + (tx.net_amount or tx.ngn_amount or 0)
+        await log_payment_event(
+            db,
+            event_type="instant_payout.payment_collected",
+            reference=tx_ref,
+            transaction_id=transaction_id,
+            status="collected",
+            payload={"recipient_amount": recipient_amount, "qreek_fee": tx.qreek_fee or tx.fee, "checkout_amount": tx.gross_amount or tx.amount},
+        )
+        await db.commit()
+
+        try:
+            await send_payout(db, tx_ref)
+        except Exception as exc:
+            # The retry loop picks up anything left in instant_reserved/transfer_queued.
+            await db.rollback()
+            logger.warning("instant_payout.send_failed: ref=%s error=%s", tx_ref, str(exc)[:200])
+        await db.refresh(tx)
+
+        try:
+            await send_link_payment_received_sms(
+                owner_phone=link.created_by,
+                link_title=link.title or "Qreek link",
+                amount=recipient_amount,
+                reference=tx_ref,
+                payer_name=getattr(tx, "payer_name", None),
+                db=db,
+            )
+            if getattr(tx, "payer_phone", None):
+                await send_payment_receipt_sms(
+                    payer_phone=tx.payer_phone,
+                    link_title=link.title or "Qreek link",
+                    amount=recipient_amount,
+                    reference=tx_ref,
+                    owner_bank_name=link.bank_name,
+                    db=db,
+                )
+        except Exception:
+            pass
+
+        return {"payment": _payment_dict(tx)}
 
     # SETTLEMENT PATH: For links with a Flutterwave subaccount, the split happens at the
     # point of payment — no transfer is attempted here. We simply record split_settlement
@@ -1777,17 +1829,25 @@ async def init_bank_transfer(
             detail="This payment attempt is still being prepared. Please retry shortly or start a new attempt.",
         )
 
+    # Hybrid settlement: if the float can cover it, collect the whole payment into
+    # Qreek's balance (no split) and transfer the recipient's share the moment it is
+    # paid. Otherwise keep the subaccount split, which settles next business day.
+    instant = await reserve_instant_payout(db, tx, link)
+    await db.commit()
+
+    charge_payload = {
+        "tx_ref": ref,
+        "amount": checkout_amount,
+        "currency": "NGN",
+        "email": f"{payer_phone}@qreekfinance.org",
+        "phone_number": payer_phone,
+        "fullname": payer_name,
+        "meta": {"code": code, "link_id": link.id, "settlement": "instant" if instant else "split"},
+    }
+    if not instant:
+        charge_payload["subaccounts"] = [{"id": link.flutterwave_subaccount_id, "transaction_charge_type": "flat", "transaction_charge": fee}]
     try:
-        result = await bank_transfer_charge(payload={
-            "tx_ref": ref,
-            "amount": checkout_amount,
-            "currency": "NGN",
-            "email": f"{payer_phone}@qreekfinance.org",
-            "phone_number": payer_phone,
-            "fullname": payer_name,
-            "subaccounts": [{"id": link.flutterwave_subaccount_id, "transaction_charge_type": "flat", "transaction_charge": fee}],
-            "meta": {"code": code, "link_id": link.id},
-        })
+        result = await bank_transfer_charge(payload=charge_payload)
     except FlutterwaveAPIError as e:
         raise HTTPException(status_code=502, detail=f"Could not initialise bank transfer: {e}")
 
@@ -1909,24 +1969,39 @@ async def init_ussd(
         ref = existing.reference
 
     if not existing:
-        await _create_direct_charge_tx(
+        tx = await _create_direct_charge_tx(
             db, link,
             payer_name=payer_name, payer_phone=payer_phone,
             recipient_amount=recipient_amount, checkout_amount=checkout_amount,
             fee=fee, fee_pct=link_fee_pct, provider_fee_estimate=provider_fee_estimate,
             payment_description=payment_description, idempotency_key=idempotency_key, ref=ref,
         )
+        ref = tx.reference
+        # USSD is paid from the payer's own bank and cannot be charged back, so it gets
+        # the same hybrid as bank transfer: instant payout from the float when possible.
+        instant = await reserve_instant_payout(db, tx, link)
+        await db.commit()
+    else:
+        # A retry keeps the decision made on the first attempt.
+        instant = is_instant(existing)
 
+    charge_payload = {
+        "tx_ref": ref,
+        "amount": checkout_amount,
+        "currency": "NGN",
+        "email": f"{payer_phone}@qreekfinance.org",
+        "phone_number": payer_phone,
+        "fullname": payer_name,
+        "account_bank": body.account_bank,
+        "meta": {"code": code, "link_id": link.id, "settlement": "instant" if instant else "split"},
+    }
+    # BUG FIX: USSD charges never carried the split, so the recipient's share stayed in
+    # Qreek's balance while the payment was marked split-settled. Split now, unless the
+    # recipient is being paid instantly from the float.
+    if not instant:
+        charge_payload["subaccounts"] = [{"id": link.flutterwave_subaccount_id, "transaction_charge_type": "flat", "transaction_charge": fee}]
     try:
-        result = await ussd_charge(payload={
-            "tx_ref": ref,
-            "amount": checkout_amount,
-            "currency": "NGN",
-            "email": f"{payer_phone}@qreekfinance.org",
-            "phone_number": payer_phone,
-            "fullname": payer_name,
-            "account_bank": body.account_bank,
-        })
+        result = await ussd_charge(payload=charge_payload)
     except FlutterwaveAPIError as e:
         raise HTTPException(status_code=502, detail=f"Could not initialise USSD: {e}")
 

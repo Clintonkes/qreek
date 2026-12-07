@@ -10,6 +10,7 @@ from jose import JWTError, jwt
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from core.logging_setup import set_user
 from database.models import WebSession
 from database.session import get_db
 
@@ -166,6 +167,7 @@ async def decode_token(
 
     session.last_activity_at = now
     await db.commit()
+    set_user(claims["phone"])  # tags this request's log lines with the (masked) user
     return {**claims, "session_id": session.id}
 
 
@@ -244,4 +246,5 @@ async def decode_token_string(token: str, db: AsyncSession) -> dict:
 
     session.last_activity_at = now
     await db.commit()
+    set_user(claims["phone"])  # tags this request's log lines with the (masked) user
     return {**claims, "session_id": session.id}

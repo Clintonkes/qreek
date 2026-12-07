@@ -1,4 +1,4 @@
-import httpx, os, asyncio
+import httpx, os, asyncio, logging
 from services.flutterwave_service import create_transfer
 
 YC_BASE    = os.getenv("YELLOWCARD_API_URL", "https://api.yellowcard.io/v1")
@@ -11,6 +11,7 @@ BREET_KEY  = os.getenv("BREET_API_KEY")
 FEE_BANK_ACCOUNT = os.getenv("QREEK_FEE_ACCOUNT_NUMBER")
 FEE_BANK_CODE = os.getenv("QREEK_FEE_BANK_CODE")
 _client    = None
+logger     = logging.getLogger(__name__)
 
 
 def _c():
@@ -78,7 +79,7 @@ async def best_payout(phone: str, amount: float, bank: dict, ref: str) -> dict:
         last_error = RuntimeError(f"Flutterwave rejected payout: {result}")
     except Exception as e:
         last_error = e
-        print(f"Flutterwave failed ({e}), falling back to Yellow Card for {ref}")
+        logger.warning("payout.fallback: Flutterwave failed for ref=%s (%s); trying Yellow Card", ref, str(e)[:200])
 
     try:
         result = await asyncio.wait_for(_yc_payout(phone, amount, bank, ref), timeout=5.0)
@@ -87,7 +88,7 @@ async def best_payout(phone: str, amount: float, bank: dict, ref: str) -> dict:
         last_error = RuntimeError(f"Yellow Card rejected payout: {result}")
     except Exception as e:
         last_error = e
-        print(f"YC failed ({e}), falling back to Breet for {ref}")
+        logger.warning("payout.fallback: Yellow Card failed for ref=%s (%s); trying Breet", ref, str(e)[:200])
 
     try:
         result = await _breet_payout(phone, amount, bank, ref + "_b")
@@ -139,5 +140,5 @@ async def get_virtual_account(phone: str) -> dict:
                 if d.get("virtual_account_number"):
                     return {"account_number": d["virtual_account_number"], "bank_name": d.get("bank_name", "Breet")}
     except Exception as e:
-        print(f"Virtual account error: {e}")
+        logger.warning("virtual_account.error: %s", str(e)[:200])
     return {"account_number": "Contact support", "bank_name": "Qreek Finance"}

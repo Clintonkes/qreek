@@ -2,6 +2,7 @@
 WebSocket trade chat — connects the React frontend to the Qreek conversational flow.
 Shares the same Redis state machine as qreek_finance so WhatsApp and web flows coexist.
 """
+import logging
 import asyncio, json, os, uuid, re
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from jose import jwt, JWTError
@@ -833,7 +834,7 @@ async def trade_ws(websocket: WebSocket):
     except WebSocketDisconnect:
         pass
     except Exception as e:
-        print(f"[WS error] {phone}: {e}")
+        logging.getLogger(__name__).warning("ws.error: phone=%s error=%s", (phone or "")[:4] + "****", str(e)[:200])
         try:
             await websocket.send_text(_out("⚠️ Something went wrong. Please reconnect.", "idle"))
         except Exception:

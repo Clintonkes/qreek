@@ -6,6 +6,7 @@ import json
 import logging
 import math
 import os
+import time
 from typing import Optional
 from urllib.parse import urlencode
 
@@ -48,8 +49,21 @@ def _headers() -> dict:
     }
 
 
+async def _log_request(request: httpx.Request) -> None:
+    request.extensions["qreek_started"] = time.perf_counter()
+
+
+async def _log_response(response: httpx.Response) -> None:
+    """One line per Flutterwave call: method, path, status, duration. No bodies or keys."""
+    request = response.request
+    started = request.extensions.get("qreek_started")
+    elapsed_ms = round((time.perf_counter() - started) * 1000) if started else -1
+    level = logging.WARNING if response.status_code >= 400 else logging.INFO
+    logger.log(level, "flutterwave.http %s %s → %s (%sms)", request.method, request.url.path, response.status_code, elapsed_ms)
+
+
 def _client():
-    return httpx.AsyncClient(timeout=20.0)
+    return httpx.AsyncClient(timeout=20.0, event_hooks={"request": [_log_request], "response": [_log_response]})
 
 
 async def _post_with_retry(
@@ -418,6 +432,32 @@ async def create_transfer(
         response.raise_for_status()
         data = response.json()
     return {"provider": "flutterwave", **data}
+
+
+async def get_available_balance(currency: str = "NGN") -> float:
+    """
+    Returns the merchant's *available* balance for a currency: money that can be
+    paid out right now. Collections that have not settled yet sit in the ledger
+    balance and are not included.
+    """
+    async with _client() as client:
+        response = await client.get(f"{FLW_BASE_URL}/balances/{currency}", headers=_headers())
+        if response.is_error:
+            raise FlutterwaveAPIError(
+                f"Balance lookup failed ({response.status_code})",
+                status_code=response.status_code,
+                response_text=response.text[:500],
+            )
+        data = response.json().get("data") or {}
+    return float(data.get("available_balance") or 0)
+
+
+async def get_transfer(transfer_id: str | int) -> dict:
+    """GET /transfers/{id} — the authoritative status of a payout transfer."""
+    async with _client() as client:
+        response = await client.get(f"{FLW_BASE_URL}/transfers/{transfer_id}", headers=_headers())
+        response.raise_for_status()
+        return response.json()
 
 
 async def charge_with_token(

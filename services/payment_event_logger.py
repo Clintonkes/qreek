@@ -45,15 +45,13 @@ async def log_payment_event(
         "payload": safe_payload,
     }
     log_line = "payment_event " + json.dumps(log_record, default=str, separators=(",", ":"))
+    # Logged once, through the app logger, so each event carries the request id and user.
     if status in ("failed", "error") or "failed" in event_type:
         logger.error(log_line)
-        print(log_line, flush=True)
     elif status in ("pending", "missing_id") or "skipped" in event_type:
         logger.warning(log_line)
-        print(log_line, flush=True)
     else:
         logger.info(log_line)
-        print(log_line, flush=True)
     try:
         db.add(PaymentEvent(
             provider=provider,
