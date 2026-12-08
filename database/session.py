@@ -90,6 +90,7 @@ async def _ensure_ledger_columns(conn):
         "ALTER TABLE transactions ADD COLUMN IF NOT EXISTS family_id VARCHAR",
         "CREATE INDEX IF NOT EXISTS ix_transactions_family_id ON transactions (family_id)",
         "ALTER TABLE transactions ADD COLUMN IF NOT EXISTS source_pool_id VARCHAR",
+        "ALTER TABLE transactions ADD COLUMN IF NOT EXISTS payout_fee DOUBLE PRECISION",
         "ALTER TABLE transactions ADD COLUMN IF NOT EXISTS payout_status VARCHAR",
         "ALTER TABLE transactions ADD COLUMN IF NOT EXISTS payout_reference VARCHAR",
         "ALTER TABLE transactions ADD COLUMN IF NOT EXISTS payout_error TEXT",

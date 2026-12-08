@@ -65,9 +65,14 @@ FEE_PCT = 0.0025  # 0.25% default for personal (non-pool) payment links
 GROUP_FEE_PCT = 0.0015  # 0.15% for group collection links (pools and family links)
 
 
-async def _checkout_total_for_recipient(recipient_amount: float, fee_pct: float = FEE_PCT) -> tuple[float, float, float]:
+async def _checkout_total_for_recipient(recipient_amount: float, fee_pct: float = FEE_PCT, payout_fee: float = 0.0) -> tuple[float, float, float]:
     """
     Builds the checkout total the payer sees.
+
+    payout_fee: Flutterwave's transfer fee for an instant payout (0 for split). It is
+    added before Flutterwave's collection fee is solved for, so the payer also covers
+    the collection fee on it, and settlement returns exactly
+    recipient_amount + qreek_fee + payout_fee to Qreek's balance.
 
     Design: payer pays recipient_amount + Qreek_fee + FW_fee.
     - recipient_amount  → recipient's bank (via FW subaccount split)
@@ -90,18 +95,18 @@ async def _checkout_total_for_recipient(recipient_amount: float, fee_pct: float 
     is never shorted, capped so a flaky fee API can't hang the request.
     """
     qreek_fee = round(recipient_amount * fee_pct, 2)
-    checkout_amount = round(recipient_amount + qreek_fee, 2)
+    checkout_amount = round(recipient_amount + qreek_fee + payout_fee, 2)
     provider_fee = 0.0
     for _ in range(6):
         new_provider_fee = await query_transaction_fee(checkout_amount)
-        new_checkout_amount = round(recipient_amount + qreek_fee + new_provider_fee, 2)
+        new_checkout_amount = round(recipient_amount + qreek_fee + payout_fee + new_provider_fee, 2)
         converged = abs(new_checkout_amount - checkout_amount) < 0.01
         provider_fee, checkout_amount = new_provider_fee, new_checkout_amount
         if converged:
             break
     logger.info(
-        "payment_link.fee_quote: recipient=%.2f qreek_fee=%.2f provider_fee=%.2f checkout=%.2f",
-        recipient_amount, qreek_fee, provider_fee, checkout_amount,
+        "payment_link.fee_quote: recipient=%.2f qreek_fee=%.2f payout_fee=%.2f provider_fee=%.2f checkout=%.2f",
+        recipient_amount, qreek_fee, payout_fee, provider_fee, checkout_amount,
     )
     return checkout_amount, qreek_fee, provider_fee
 
@@ -219,6 +224,9 @@ def _payment_dict(tx: Transaction) -> dict:
         "provider_transaction_id": tx.provider_transaction_id,
         "payout_status": tx.payout_status,
         "payout_reference": tx.payout_reference,
+        # Instant-payout transfer fee the payer covered (0 for next-day split payments).
+        "payout_fee": tx.payout_fee or 0,
+        "settlement": "instant" if is_instant(tx) else "split",
         "created_at": tx.created_at.isoformat() if tx.created_at else None,
         "payment_description": tx.payment_description,
         "payer_name": tx.payer_name,
@@ -1810,11 +1818,15 @@ async def init_bank_transfer(
         expiration = datetime.fromisoformat(details["expires_at"])
         remaining = max(0, int((expiration - datetime.now(timezone.utc)).total_seconds()))
         await db.commit()
+        # The stored attempt may be instant-priced; never re-quote it at split prices.
+        checkout_amount = tx.gross_amount or checkout_amount
         return {
             "tx_ref": ref,
             "checkout_amount": checkout_amount,
             "transfer_amount": details.get("transfer_amount") or checkout_amount,
             "recipient_amount": recipient_amount,
+            "settlement": "instant" if is_instant(tx) else "split",
+            "payout_fee": tx.payout_fee or 0,
             "account_number": details["account_number"],
             "account_bank": details["account_bank"],
             "transfer_note": details.get("transfer_note"),
@@ -1833,6 +1845,24 @@ async def init_bank_transfer(
     # Qreek's balance (no split) and transfer the recipient's share the moment it is
     # paid. Otherwise keep the subaccount split, which settles next business day.
     instant = await reserve_instant_payout(db, tx, link)
+    if instant:
+        # Re-price with the transfer fee on top. When this payment settles into Qreek's
+        # balance the next business day it returns: the recipient's amount (fronted
+        # from the float) + the transfer fee (paid from the float) + Qreek's share.
+        checkout_amount, fee, provider_fee_estimate = await _checkout_total_for_recipient(
+            recipient_amount, fee_pct=link_fee_pct, payout_fee=tx.payout_fee,
+        )
+        tx.amount = checkout_amount
+        tx.gross_amount = checkout_amount
+        tx.qreek_fee = fee
+        tx.fee = fee
+        tx.provider_fee = provider_fee_estimate
+        tx.provider_settled_amount = round(checkout_amount - provider_fee_estimate, 2)
+        await log_payment_event(
+            db, event_type="instant_payout.priced", reference=ref, status="instant",
+            payload={"recipient_amount": recipient_amount, "qreek_fee": fee, "transfer_fee": tx.payout_fee,
+                     "flutterwave_fee_estimate": provider_fee_estimate, "checkout_amount": checkout_amount},
+        )
     await db.commit()
 
     charge_payload = {
@@ -1905,6 +1935,8 @@ async def init_bank_transfer(
         "checkout_amount": checkout_amount,
         "transfer_amount": authorization.get("transfer_amount") or checkout_amount,
         "recipient_amount": recipient_amount,
+        "settlement": "instant" if instant else "split",
+        "payout_fee": tx.payout_fee if instant else 0,
         "account_number": account_number,
         "account_bank": account_bank,
         "transfer_note": transfer_note,
@@ -1969,22 +2001,17 @@ async def init_ussd(
         ref = existing.reference
 
     if not existing:
-        tx = await _create_direct_charge_tx(
+        await _create_direct_charge_tx(
             db, link,
             payer_name=payer_name, payer_phone=payer_phone,
             recipient_amount=recipient_amount, checkout_amount=checkout_amount,
             fee=fee, fee_pct=link_fee_pct, provider_fee_estimate=provider_fee_estimate,
             payment_description=payment_description, idempotency_key=idempotency_key, ref=ref,
         )
-        ref = tx.reference
-        # USSD is paid from the payer's own bank and cannot be charged back, so it gets
-        # the same hybrid as bank transfer: instant payout from the float when possible.
-        instant = await reserve_instant_payout(db, tx, link)
-        await db.commit()
-    else:
-        # A retry keeps the decision made on the first attempt.
-        instant = is_instant(existing)
 
+    # Instant payouts are for bank transfer only; USSD always settles through the split.
+    # BUG FIX: USSD charges used to omit the split, so the recipient's share stayed in
+    # Qreek's balance while the payment was marked split-settled.
     charge_payload = {
         "tx_ref": ref,
         "amount": checkout_amount,
@@ -1993,13 +2020,9 @@ async def init_ussd(
         "phone_number": payer_phone,
         "fullname": payer_name,
         "account_bank": body.account_bank,
-        "meta": {"code": code, "link_id": link.id, "settlement": "instant" if instant else "split"},
+        "subaccounts": [{"id": link.flutterwave_subaccount_id, "transaction_charge_type": "flat", "transaction_charge": fee}],
+        "meta": {"code": code, "link_id": link.id, "settlement": "split"},
     }
-    # BUG FIX: USSD charges never carried the split, so the recipient's share stayed in
-    # Qreek's balance while the payment was marked split-settled. Split now, unless the
-    # recipient is being paid instantly from the float.
-    if not instant:
-        charge_payload["subaccounts"] = [{"id": link.flutterwave_subaccount_id, "transaction_charge_type": "flat", "transaction_charge": fee}]
     try:
         result = await ussd_charge(payload=charge_payload)
     except FlutterwaveAPIError as e:

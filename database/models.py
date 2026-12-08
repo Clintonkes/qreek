@@ -98,6 +98,9 @@ class Transaction(Base):
     # split_settlement_info, as opposed to net_amount (the amount *intended* at checkout
     # creation, before Flutterwave's real fee was known). Populated at finalize time.
     recipient_settled_amount = Column(Float, nullable=True)
+    # Flutterwave transfer fee for an instant payout. Charged to the payer on top of the
+    # usual total, so the float is made whole when the collected payment settles.
+    payout_fee      = Column(Float, nullable=True)
     rate            = Column(Float, nullable=True)
     fee             = Column(Float, default=0.0)
     fee_pct         = Column(Float, default=0.0)

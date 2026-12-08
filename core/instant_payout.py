@@ -13,12 +13,20 @@ a transfer. Transfers are paid from the *available* balance, and collected money
 only becomes available after settlement, so instant payouts are fronted from a
 float that Qreek tops up; the collected funds refill it when they settle.
 
-Hybrid rule (decided once, when the payer asks for bank-transfer details):
-  - instant payouts enabled, personal link (not pool/family), and the float can
-    cover this payout on top of everything already reserved  -> INSTANT
-  - anything else                                            -> SPLIT (unchanged)
-Only the bank-transfer payment method uses this path: bank transfers cannot be
-charged back like cards, so fronting the money carries little reversal risk.
+Rule (decided once, when the payer asks for bank-transfer details):
+  - every bank-transfer payment to a personal link (not pool/family) is paid out
+    by transfer when the float can cover it on top of everything already
+    reserved                                                  -> INSTANT
+  - float too low, or instant payouts switched off            -> SPLIT
+  - card and USSD payments                                    -> SPLIT always
+Bank transfers cannot be charged back like cards, so fronting the money is safe.
+
+Pricing on the instant path (the float always comes back whole):
+  payer pays = recipient amount + Qreek fee + transfer fee + Flutterwave collection fee
+  Flutterwave keeps its collection fee and settles the rest next business day:
+    settled = recipient amount + Qreek fee + transfer fee
+  Float before: F.  Instant transfer: F - recipient amount - transfer fee.
+  After settlement: F + Qreek fee.
 
 payout_status lifecycle on the instant path
 -------------------------------------------
@@ -58,11 +66,27 @@ def _env_float(name: str, default: float) -> float:
         return default
 
 
-INSTANT_PAYOUTS_ENABLED = os.getenv("INSTANT_PAYOUTS_ENABLED", "false").strip().lower() in ("1", "true", "yes", "on")
+# On by default: every bank-transfer link payment is paid out instantly when the float
+# covers it. Set INSTANT_PAYOUTS_ENABLED=false on Render to switch everything back to split.
+INSTANT_PAYOUTS_ENABLED = os.getenv("INSTANT_PAYOUTS_ENABLED", "true").strip().lower() in ("1", "true", "yes", "on")
 # Balance that must always stay untouched in the Flutterwave account.
 MIN_FLOAT = _env_float("INSTANT_PAYOUT_MIN_FLOAT", 0)
-# Held back per payout for Flutterwave's transfer fee (charged from the balance).
-FEE_RESERVE = _env_float("INSTANT_PAYOUT_FEE_RESERVE", 55)
+
+# Flutterwave's NGN transfer fee bands, VAT (7.5%) included — flutterwave.com/ng/pricing:
+#   ≤ ₦5,000 → ₦10 + VAT;  ₦5,001–₦50,000 → ₦25 + VAT;  > ₦50,000 → ₦50 + VAT.
+# Overridable from the environment if Flutterwave changes its pricing.
+TRANSFER_FEE_SMALL = _env_float("FLW_TRANSFER_FEE_UPTO_5K", 10.75)
+TRANSFER_FEE_MEDIUM = _env_float("FLW_TRANSFER_FEE_UPTO_50K", 26.88)
+TRANSFER_FEE_LARGE = _env_float("FLW_TRANSFER_FEE_ABOVE_50K", 53.75)
+
+
+def transfer_fee(amount: float) -> float:
+    """What Flutterwave deducts from Qreek's balance to send `amount` to a Nigerian bank."""
+    if amount <= 5000:
+        return TRANSFER_FEE_SMALL
+    if amount <= 50000:
+        return TRANSFER_FEE_MEDIUM
+    return TRANSFER_FEE_LARGE
 # A reservation whose payer never paid stops holding float after this long.
 # Flutterwave's temporary bank-transfer accounts expire well before this.
 RESERVATION_TTL = timedelta(hours=2)
@@ -82,8 +106,9 @@ _ATTEMPT_RE = re.compile(r"_PO(\d+)$")
 def log_settings() -> None:
     """Startup line so the log shows which settlement mode the server is running in."""
     logger.info(
-        "instant_payout.settings: enabled=%s min_float=%.2f fee_reserve=%.2f max_attempts=%s retry_every=%ss",
-        INSTANT_PAYOUTS_ENABLED, MIN_FLOAT, FEE_RESERVE, MAX_ATTEMPTS, RETRY_INTERVAL_SECONDS,
+        "instant_payout.settings: enabled=%s min_float=%.2f transfer_fees=%.2f/%.2f/%.2f max_attempts=%s retry_every=%ss",
+        INSTANT_PAYOUTS_ENABLED, MIN_FLOAT, TRANSFER_FEE_SMALL, TRANSFER_FEE_MEDIUM, TRANSFER_FEE_LARGE,
+        MAX_ATTEMPTS, RETRY_INTERVAL_SECONDS,
     )
 
 
@@ -99,7 +124,7 @@ def _attempt_number(payout_reference: str | None) -> int:
 async def _reserved_amount(db: AsyncSession) -> float:
     """Float already promised to other payouts that have not left the balance yet."""
     cutoff = datetime.utcnow() - RESERVATION_TTL
-    owed = Transaction.net_amount + FEE_RESERVE
+    owed = Transaction.net_amount + func.coalesce(Transaction.payout_fee, TRANSFER_FEE_LARGE)
     unpaid_reservations = await db.execute(
         select(func.coalesce(func.sum(owed), 0)).where(
             Transaction.payout_status == "instant_reserved",
@@ -140,7 +165,8 @@ async def reserve_instant_payout(db: AsyncSession, tx: Transaction, link) -> boo
 
     reserved = await _reserved_amount(db)
     spare = available - MIN_FLOAT - reserved
-    needed = amount + FEE_RESERVE
+    fee = transfer_fee(amount)
+    needed = amount + fee
     chosen = spare >= needed
     await log_payment_event(
         db,
@@ -156,6 +182,8 @@ async def reserve_instant_payout(db: AsyncSession, tx: Transaction, link) -> boo
     if chosen:
         tx.payout_status = "instant_reserved"
         tx.payout_reference = f"{tx.reference}_PO1"
+        # The payer is charged this on top, so it comes back to the float at settlement.
+        tx.payout_fee = fee
     return chosen
 
 
