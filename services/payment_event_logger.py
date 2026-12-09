@@ -48,6 +48,10 @@ async def log_payment_event(
     # Logged once, through the app logger, so each event carries the request id and user.
     if status in ("failed", "error") or "failed" in event_type:
         logger.error(log_line)
+    elif event_type.endswith(".polled"):
+        # Checkout status polls repeat every few seconds while a payer is paying;
+        # "pending" there is normal waiting, not a problem worth a warning.
+        logger.info(log_line)
     elif status in ("pending", "missing_id") or "skipped" in event_type:
         logger.warning(log_line)
     else:

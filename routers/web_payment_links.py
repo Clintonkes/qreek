@@ -33,6 +33,8 @@ Flow:
 import json
 import logging
 import os
+
+import httpx
 import random
 import string
 import uuid
@@ -2341,6 +2343,13 @@ async def get_link_payment_status(
                 await log_payment_event(db, event_type="checkout.status.reconciled", reference=tx_ref, transaction_id=vtransaction_id, status="reconciling")
                 await finalize_flutterwave_link_payment(db, tx_ref, vtransaction_id)
                 await db.refresh(tx)
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code in (400, 404):
+                # Flutterwave has no transaction for this ref yet: the payer simply hasn't
+                # paid. Expected on every poll while waiting, so keep it out of warnings.
+                logger.debug("checkout.status.not_paid_yet: ref=%s", tx_ref)
+            else:
+                logger.warning("checkout.status.reconcile_failed: ref=%s error=%s", tx_ref, str(exc)[:200])
         except Exception as exc:
             logger.warning("checkout.status.reconcile_failed: ref=%s error=%s", tx_ref, str(exc)[:200])
 
