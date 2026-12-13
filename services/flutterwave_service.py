@@ -62,8 +62,34 @@ async def _log_response(response: httpx.Response) -> None:
     logger.log(level, "flutterwave.http %s %s → %s (%sms)", request.method, request.url.path, response.status_code, elapsed_ms)
 
 
-def _client():
-    return httpx.AsyncClient(timeout=20.0, event_hooks={"request": [_log_request], "response": [_log_response]})
+# Flutterwave only accepts payout calls (transfers, balances) from whitelisted
+# single IPv4 addresses. Render's outbound traffic comes from shared ranges, so
+# those calls go through a static-IP proxy (Fixie) when FLW_STATIC_IP_PROXY is set
+# to its URL, e.g. http://fixie:password@xxxx.usefixie.com:80
+FLW_STATIC_IP_PROXY = os.getenv("FLW_STATIC_IP_PROXY", "").strip() or None
+
+
+def static_ip_proxy_host() -> str | None:
+    """Proxy host for startup logs, without credentials."""
+    if not FLW_STATIC_IP_PROXY:
+        return None
+    return httpx.URL(FLW_STATIC_IP_PROXY).host
+
+
+def log_proxy_settings() -> None:
+    host = static_ip_proxy_host()
+    if host:
+        logger.info("flutterwave.settings: transfer calls go through static-IP proxy %s", host)
+    else:
+        logger.warning("flutterwave.settings: FLW_STATIC_IP_PROXY not set; transfers use Render's shared IPs and may be refused by IP whitelisting")
+
+
+def _client(*, static_ip: bool = False):
+    return httpx.AsyncClient(
+        timeout=20.0,
+        proxy=FLW_STATIC_IP_PROXY if static_ip else None,
+        event_hooks={"request": [_log_request], "response": [_log_response]},
+    )
 
 
 async def _post_with_retry(
@@ -425,7 +451,7 @@ async def create_transfer(
     if beneficiary_name:
         payload["beneficiary_name"] = beneficiary_name
 
-    async with _client() as client:
+    async with _client(static_ip=True) as client:
         response = await client.post(f"{FLW_BASE_URL}/transfers", headers=_headers(), json=payload)
         if response.is_error:
             raise RuntimeError(f"Flutterwave transfer failed ({response.status_code}): {response.text[:500]}")
@@ -440,7 +466,7 @@ async def get_available_balance(currency: str = "NGN") -> float:
     paid out right now. Collections that have not settled yet sit in the ledger
     balance and are not included.
     """
-    async with _client() as client:
+    async with _client(static_ip=True) as client:
         response = await client.get(f"{FLW_BASE_URL}/balances/{currency}", headers=_headers())
         if response.is_error:
             raise FlutterwaveAPIError(
@@ -454,7 +480,7 @@ async def get_available_balance(currency: str = "NGN") -> float:
 
 async def get_transfer(transfer_id: str | int) -> dict:
     """GET /transfers/{id} — the authoritative status of a payout transfer."""
-    async with _client() as client:
+    async with _client(static_ip=True) as client:
         response = await client.get(f"{FLW_BASE_URL}/transfers/{transfer_id}", headers=_headers())
         response.raise_for_status()
         return response.json()
