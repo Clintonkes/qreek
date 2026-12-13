@@ -66,9 +66,9 @@ def _env_float(name: str, default: float) -> float:
         return default
 
 
-# On by default: every bank-transfer link payment is paid out instantly when the float
-# covers it. Set INSTANT_PAYOUTS_ENABLED=false on Render to switch everything back to split.
-INSTANT_PAYOUTS_ENABLED = os.getenv("INSTANT_PAYOUTS_ENABLED", "true").strip().lower() in ("1", "true", "yes", "on")
+# Instant payouts: a bank-transfer link payment is paid out by transfer when the float
+# covers it. Off by default (split only); set INSTANT_PAYOUTS_ENABLED=true on Render to turn it on.
+INSTANT_PAYOUTS_ENABLED = os.getenv("INSTANT_PAYOUTS_ENABLED", "false").strip().lower() in ("1", "true", "yes", "on")
 # Balance that must always stay untouched in the Flutterwave account.
 MIN_FLOAT = _env_float("INSTANT_PAYOUT_MIN_FLOAT", 0)
 
