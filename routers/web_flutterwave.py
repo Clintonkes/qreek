@@ -16,6 +16,7 @@ from services.flutterwave_service import get_transfer, verify_webhook_signature,
 
 logger = logging.getLogger(__name__)
 from services.sms_service import send_sms as send_transfer_sms
+from services.push_service import notify_user_later
 
 router = APIRouter(prefix="/api/v1/flutterwave", tags=["flutterwave"])
 
@@ -222,6 +223,13 @@ async def finalize_payroll_transfer(db: AsyncSession, tx_ref: str, transaction_i
                         co_r = await db.execute(select(Company).where(Company.id == pr.company_id))
                         co = co_r.scalar_one_or_none()
                         company_name = co.name if co else ""
+                    notify_user_later(
+                        emp.phone,
+                        title=f"Salary paid: ₦{entry.gross_amount:,.0f}",
+                        body=f"{company_name or 'Your employer'} has sent your pay to your bank.",
+                        url="/dashboard",
+                        tag=f"salary-{entry.reference or tx_ref}",
+                    )
                     await send_transfer_sms(
                         phone=emp.phone,
                         message=f"Qreek: NGN {entry.gross_amount:,.0f} has been sent to your bank from {company_name or 'your employer'}. Ref: {entry.reference or tx_ref}.",

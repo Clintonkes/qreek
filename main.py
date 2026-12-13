@@ -24,7 +24,9 @@ from database.session import init_db
 from core.instant_payout import log_settings as log_instant_payout_settings, run_retry_loop as run_instant_payout_retry_loop
 from core.logging_setup import configure_logging, end_request, start_request
 import uuid
-from routers import web_auth, web_rates, web_wallet, web_pools, web_family, web_alerts, web_ws, web_payroll, web_payment_links, web_flutterwave, web_admin, web_saved_cards
+from routers import web_auth, web_rates, web_wallet, web_pools, web_family, web_alerts, web_ws, web_payroll, web_payment_links, web_flutterwave, web_admin, web_saved_cards, web_push
+from services.push_service import log_settings as log_push_settings
+from services.flutterwave_service import log_proxy_settings
 import os
 
 configure_logging()
@@ -59,6 +61,8 @@ async def lifespan(app: FastAPI):
     await init_db()
     logger.info("startup: database ready")
     log_instant_payout_settings()
+    log_push_settings()
+    log_proxy_settings()
     # Resends queued instant link payouts and reconciles ones whose webhook never came.
     retry_task = asyncio.create_task(run_instant_payout_retry_loop())
     yield
@@ -162,6 +166,7 @@ app.include_router(web_saved_cards.router)
 app.include_router(web_flutterwave.router)
 app.include_router(web_admin.router)
 app.include_router(web_ws.router)
+app.include_router(web_push.router)
 
 
 @app.get("/")

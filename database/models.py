@@ -465,3 +465,20 @@ class AuditLog(Base):
     ip_address    = Column(String, nullable=True)
     event_metadata = Column("metadata", JSON, nullable=True)
     created_at    = Column(DateTime, default=datetime.utcnow)
+
+
+class PushSubscription(Base):
+    """
+    One browser/device that agreed to receive Qreek notifications (Web Push).
+    A user can have several: their phone's installed app, a laptop browser, etc.
+    """
+    __tablename__ = "push_subscriptions"
+    id            = Column(String, primary_key=True, default=lambda: "push_" + uuid.uuid4().hex)
+    user_phone    = Column(String, ForeignKey("users.phone", ondelete="CASCADE"), nullable=False, index=True)
+    endpoint      = Column(Text, nullable=False, unique=True)
+    p256dh        = Column(String, nullable=False)
+    auth          = Column(String, nullable=False)
+    user_agent    = Column(String, nullable=True)
+    created_at    = Column(DateTime, default=datetime.utcnow)
+    updated_at    = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    last_success_at = Column(DateTime, nullable=True)

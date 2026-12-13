@@ -57,6 +57,7 @@ from routers.web_auth import _redis_call, normalise_phone
 from services.payment_event_logger import log_payment_event
 from services.flutterwave_service import FlutterwaveAPIError, bank_transfer_charge, charge_with_token, create_collection_subaccount, find_collection_subaccount, initialize_checkout, query_transaction_fee, resolve_account, update_subaccount, update_subaccount_split, ussd_charge, validate_charge, verify_transaction, verify_transaction_by_reference
 from services.sms_service import send_link_payment_received_sms, send_payment_receipt_sms, send_sms
+from services.push_service import notify_user_later
 from core.instant_payout import INSTANT_FINALIZED_STATUSES, is_instant, reserve_instant_payout, send_payout
 
 router = APIRouter(prefix="/api/v1/payment-links", tags=["payment-links"])
@@ -553,6 +554,34 @@ async def _ensure_link_subaccount(db: AsyncSession, link: PaymentLink) -> None:
         raise HTTPException(status_code=502, detail="We couldn't set up your bank account for payments. Edit the link and try saving again.")
 
 
+
+def _push_link_payment(link: PaymentLink, tx: Transaction, recipient_amount: float) -> None:
+    """Phone/browser notification to the link owner (and the payer, if they have a Qreek account)."""
+    payer = (getattr(tx, "payer_name", None) or "Someone").strip()
+    title = link.title or "your link"
+    if link.pool_id:
+        owner_url = f"/pools/{link.pool_id}"
+    elif link.family_id:
+        owner_url = "/family"
+    else:
+        owner_url = f"/payment-links/{link.id}/settlements"
+    notify_user_later(
+        link.created_by,
+        title=f"₦{recipient_amount:,.0f} received",
+        body=f"{payer} paid via '{title[:40]}'.",
+        url=owner_url,
+        tag=f"link-payment-{tx.reference}",
+    )
+    if getattr(tx, "payer_phone", None):
+        notify_user_later(
+            tx.payer_phone,
+            title="Payment successful",
+            body=f"Your ₦{recipient_amount:,.0f} payment for '{title[:40]}' went through.",
+            url="/dashboard",
+            tag=f"link-receipt-{tx.reference}",
+        )
+
+
 async def finalize_flutterwave_link_payment(
     db: AsyncSession,
     tx_ref: str,
@@ -665,6 +694,8 @@ async def finalize_flutterwave_link_payment(
             logger.warning("instant_payout.send_failed: ref=%s error=%s", tx_ref, str(exc)[:200])
         await db.refresh(tx)
 
+        if was_unpaid:
+            _push_link_payment(link, tx, recipient_amount)
         try:
             await send_link_payment_received_sms(
                 owner_phone=link.created_by,
@@ -736,6 +767,8 @@ async def finalize_flutterwave_link_payment(
         # Both functions are best-effort and log their own payment_event (sent/skipped/failed).
         # If no TERMII_API_KEY, they still create events and app logs (no external send).
         # This satisfies "realtime messaging to the phone numbers of users the moment they make payments".
+        if was_unsettled:
+            _push_link_payment(link, tx, recipient_amount)
         try:
             await send_link_payment_received_sms(
                 owner_phone=link.created_by,
