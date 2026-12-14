@@ -34,7 +34,7 @@ from core.banks import resolve_bank, BANKS
 from services.security_service import is_frozen, pin_attempts_remaining, verify_transaction_pin, verify_company_payment_pin, set_company_payment_pin
 from services.payment_service import debit_ngn_or_reject, refund_ngn, debit_company_wallet_or_reject, refund_company_wallet
 from core.payout import best_payout, settle_fee
-from services.flutterwave_service import bank_transfer_charge, resolve_account, verify_transaction_by_reference
+from services.flutterwave_service import CHECKOUT_LOGO_URL, bank_transfer_charge, resolve_account, verify_transaction_by_reference
 from services.sms_service import send_sms as send_payout_sms
 from routers.web_flutterwave import finalize_payroll_checkout
 
@@ -1513,7 +1513,7 @@ async def create_payroll_checkout(
                 "currency": "NGN",
                 "payment_options": "card",
                 "customer": {"email": co.email or f"{phone}@qreekfinance.org", "phone_number": phone, "name": co.name},
-                "customizations": {"title": "Qreek Payroll", "description": f"Payroll {run.period_label} — {co.name}"},
+                "customizations": {"title": "Qreek Payroll", "description": f"Payroll {run.period_label} — {co.name}", "logo": CHECKOUT_LOGO_URL},
                 "meta": {"company_id": co.id, "run_id": run.id, "tx_ref": ref},
             },
             "message": "Resuming the pending Qreek payroll checkout.",
@@ -1578,6 +1578,7 @@ async def create_payroll_checkout(
             "customizations": {
                 "title": "Qreek Payroll",
                 "description": f"Payroll {run.period_label} — {co.name}",
+                "logo": CHECKOUT_LOGO_URL,
             },
             "meta": {"company_id": co.id, "run_id": run.id, "tx_ref": ref},
         },

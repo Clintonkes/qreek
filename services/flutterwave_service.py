@@ -40,6 +40,10 @@ class FlutterwaveAPIError(RuntimeError):
         }
 
 
+# Shown on Flutterwave's checkout pages. A square PNG of the Qreek drop.
+CHECKOUT_LOGO_URL = os.getenv("CHECKOUT_LOGO_URL", "https://qreekfinance.org/icons/icon-512.png")
+
+
 def _headers() -> dict:
     if not FLW_SECRET_KEY:
         raise FlutterwaveConfigError("FLW_SECRET_KEY is not configured")
@@ -150,8 +154,9 @@ async def initialize_checkout(
             "name": customer_name,
         },
         "customizations": {
-            "title": "QreekPay",
+            "title": "Qreek",
             "description": description or title,
+            "logo": CHECKOUT_LOGO_URL,
         },
         "meta": metadata or {},
     }

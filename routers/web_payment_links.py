@@ -50,12 +50,12 @@ from pydantic import BaseModel
 from typing import Optional
 
 from database.session import get_db
-from database.models import FamilyGroup, FamilyMember, PaymentEvent, PaymentLink, SavedCard, Transaction, User, UserSecurity
+from database.models import FamilyGroup, FamilyMember, FiatPool, PaymentEvent, PaymentLink, SavedCard, Transaction, User, UserSecurity
 from core.web_jwt import decode_token, decode_token_optional, decode_card_checkout_token, issue_card_checkout_token
 from core.banks import resolve_bank
 from routers.web_auth import _redis_call, normalise_phone
 from services.payment_event_logger import log_payment_event
-from services.flutterwave_service import FlutterwaveAPIError, bank_transfer_charge, charge_with_token, create_collection_subaccount, find_collection_subaccount, initialize_checkout, query_transaction_fee, resolve_account, update_subaccount, update_subaccount_split, ussd_charge, validate_charge, verify_transaction, verify_transaction_by_reference
+from services.flutterwave_service import CHECKOUT_LOGO_URL, FlutterwaveAPIError, bank_transfer_charge, charge_with_token, create_collection_subaccount, find_collection_subaccount, initialize_checkout, query_transaction_fee, resolve_account, update_subaccount, update_subaccount_split, ussd_charge, validate_charge, verify_transaction, verify_transaction_by_reference
 from services.sms_service import send_link_payment_received_sms, send_payment_receipt_sms, send_sms
 from services.push_service import notify_user_later
 from core.instant_payout import INSTANT_FINALIZED_STATUSES, is_instant, reserve_instant_payout, send_payout
@@ -1649,9 +1649,9 @@ async def init_inline_payment(
             "name": payer_name,
         },
         "customizations": {
-            "title": "QreekPay",
+            "title": "Qreek",
             "description": payment_description or link.title,
-            "logo": "https://qreekfinance.org/logo.png",
+            "logo": CHECKOUT_LOGO_URL,
         },
         "meta": {
             "code": link.code,
